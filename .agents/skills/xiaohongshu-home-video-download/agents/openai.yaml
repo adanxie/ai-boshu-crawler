@@ -1,0 +1,4 @@
+interface:
+  display_name: "Xiaohongshu home video download"
+  short_description: "Download newest profile video and sanitized snapshot"
+  default_prompt: "Use this skill to download the latest video from a Xiaohongshu profile."

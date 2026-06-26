@@ -9,13 +9,13 @@ Use this skill to fetch Douyin video comments into local JSON/JSONL files. A log
 
 ## Workflow
 
-1. Require the user's existing Chrome session with Douyin login state and remote debugging enabled. For large/comment-tree captures, use the project-local CDP bridge at `http://127.0.0.1:3457`; it keeps one browser-level CDP connection alive so repeated runs do not repeatedly ask for Chrome remote-debugging authorization. Do not export, print, or save cookies.
+1. Require the user's existing Chrome session with Douyin login state and remote debugging enabled. Use the shared `web-access` CDP proxy at `http://127.0.0.1:3456` by default, including large/comment-tree captures. Do not export, print, or save cookies.
 2. Before fetching comments, run `--check-login-only` when the CDP port or browser profile is uncertain.
 3. Run the bundled Python script with one of:
    - `--video-url "https://www.douyin.com/video/<aweme_id>"`
    - `--aweme-id <aweme_id>`
    - `--video-dir "<downloaded Douyin video directory>"`
-   For large videos or when reply threads matter, prefer the bundled Node CDP script. It auto-starts the local bridge when needed:
+   For large videos or when reply threads matter, prefer the bundled Node CDP script. It uses the shared `web-access` proxy by default and refuses to auto-start a direct Douyin bridge unless explicitly allowed:
    - `node scripts\fetch_douyin_comments_cdp.mjs --video-url "https://www.douyin.com/video/<aweme_id>" --out-dir "<dir>"`
 4. Save results locally first. Do not write Feishu by default.
 5. Use conservative request pacing. Do not run tight loops against Douyin comment endpoints.
@@ -33,16 +33,17 @@ python E:\projects\codexProjects\AI博主爬取\.agents\skills\douyin-comments\s
 python E:\projects\codexProjects\AI博主爬取\.agents\skills\douyin-comments\scripts\fetch_douyin_comments.py --aweme-id 7649032724493192486 --out-dir E:\projects\codexProjects\AI博主爬取\downloads\douyin\douyin_creator_2\7649032724493192486\comments --max-comments 50 --max-pages 3 --cdp-port 9222
 ```
 
-Start the local CDP bridge once if you want to keep the authorization stable across many runs:
-
-```powershell
-node E:\projects\codexProjects\AI博主爬取\.agents\skills\douyin-comments\scripts\douyin_cdp_bridge.mjs
-```
-
-Large-video comment tree capture through the persistent CDP bridge:
+The Node CDP script also defaults to the shared `web-access` proxy:
 
 ```powershell
 node E:\projects\codexProjects\AI博主爬取\.agents\skills\douyin-comments\scripts\fetch_douyin_comments_cdp.mjs --video-url "https://www.douyin.com/video/7634931976520224043" --out-dir E:\projects\codexProjects\AI博主爬取\downloads\douyin-comments\7634931976520224043-cdp-node-full --page-size 50 --reply-batch-size 10 --delay-ms 500 --batch-delay-ms 3000
+```
+
+Only use the legacy direct bridge when the user intentionally accepts a one-off Chrome remote-debugging authorization prompt:
+
+```powershell
+$env:DOUYIN_ALLOW_DIRECT_CDP="1"
+node E:\projects\codexProjects\AI博主爬取\.agents\skills\douyin-comments\scripts\fetch_douyin_comments_cdp.mjs --video-url "https://www.douyin.com/video/7634931976520224043" --out-dir E:\projects\codexProjects\AI博主爬取\downloads\douyin-comments\7634931976520224043-cdp-node-full --allow-direct-bridge
 ```
 
 Use a downloaded video directory when available:
@@ -82,7 +83,9 @@ python E:\projects\codexProjects\AI博主爬取\.agents\skills\douyin-comments\s
 
 Node CDP script options:
 
-- `--bridge-url <url>`: Local persistent CDP bridge URL. Default is `http://127.0.0.1:3457`, or `DOUYIN_CDP_BRIDGE_URL` when set.
+- `--cdp-proxy-url <url>`: Shared `web-access` CDP Proxy URL. Default is `http://127.0.0.1:3456`, or `DOUYIN_CDP_PROXY_URL` when set.
+- `--bridge-url <url>`: Legacy direct Douyin CDP bridge URL. Default is `http://127.0.0.1:3457`, or `DOUYIN_CDP_BRIDGE_URL` when set. Ignored unless `--allow-direct-bridge` is passed or `DOUYIN_ALLOW_DIRECT_CDP=1` is set.
+- `--allow-direct-bridge`: Explicitly allow auto-starting the legacy direct bridge when the shared proxy is unavailable. This may trigger Chrome remote-debugging authorization.
 - `--direct-cdp`: Diagnostic mode only. It connects directly to Chrome's browser-level DevTools websocket for that single process and can trigger repeated Chrome remote-debugging authorization prompts on repeated runs.
 - `--eval-timeout-ms <n>`: Maximum browser evaluation time for root/reply batches, default `300000`.
 - `--reply-batch-size <n>`: Number of root comments with missing replies to process per browser evaluation batch.
@@ -128,13 +131,14 @@ The Node CDP script writes:
 ## Reliability Notes
 
 - The script calls Douyin's web comment API from inside the opened Douyin page with `credentials: "include"`, so Chrome supplies the browser session without exposing cookie values to disk or stdout.
-- The script first tries `web-access` CDP Proxy at `http://127.0.0.1:3456`, because that path reuses the user's authorized daily Chrome connection and port-guard behavior. If the proxy is unavailable, it falls back to raw Chrome DevTools.
+- The Python script first tries `web-access` CDP Proxy at `http://127.0.0.1:3456`, because that path reuses the user's authorized daily Chrome connection and port-guard behavior. If the proxy is unavailable, it falls back to raw Chrome DevTools.
+- The Node CDP script also tries the shared `web-access` proxy first. If the proxy is unavailable or not connected to Chrome, it fails with a clear proxy/authorization message by default instead of auto-starting the direct Douyin bridge.
 - In raw CDP fallback mode, if `9222` returns `404` for `/json/version`, it tries the `DevToolsActivePort` websocket path used by Chrome's browser-level debugger.
 - Confirm the CDP port belongs to the logged-in Chrome profile. A temporary `cdp-skill-chrome-profile-<port>` session is not the user's normal logged-in Chrome and must not be used unless the user logged into Douyin there too.
 - If the page shows `请先登录后发表评论` or `登录后即可参与互动讨论`, the script aborts before calling comment APIs. Do not fall back to treating `metadata.json.page_metadata.body_excerpt` as comments.
 - If the API returns empty data, CAPTCHA, or nonzero `status_code`, report that as an access/fengkong condition.
 - Reply endpoints can be more brittle than the root list endpoint. Only enable them with `--include-replies`; replies are fetched after root comments, one root comment at a time with pacing between calls. When reply fetches fail or time out, keep root comments and record reply errors in the manifest.
 - For large videos, use `fetch_douyin_comments_cdp.mjs`. It follows the older `douyin-video-capture` approach: root comments from `/comment/list/`, reply threads from signed `/comment/list/reply/`, and `window.byted_acrawler.frontierSign(...)` to generate `X-Bogus` in the logged-in page. It does not require the OpenCLI Browser Bridge extension.
-- The Node CDP script uses `douyin_cdp_bridge.mjs` by default. The bridge is a local-only HTTP wrapper that holds the Chrome CDP websocket open; routine comment crawls should go through it instead of `--direct-cdp`.
+- `douyin_cdp_bridge.mjs` is now a legacy explicit fallback. Routine comment crawls should go through the shared `web-access` proxy; use `--allow-direct-bridge` or `--direct-cdp` only for diagnostics or intentional one-off direct fallback.
 - Douyin can report a larger `total` than the number of root comments the web API actually paginates. Always report both `reported_total` and `total_saved`; do not claim true full coverage when `total_saved` is lower or reply errors remain.
 - For later Feishu integration, map `comment_id` to the comment table dedupe key, `aweme_id` to the video table platform video id, and `parent_id` to root/reply relationships. Keep this as an explicit opt-in sync step.

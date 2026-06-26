@@ -63,7 +63,7 @@ python .\download_bili_following_latest.py --only-today --published-date 2026-06
 After the daily download finishes, run postprocessing for BVIDs from the latest download manifest:
 
 ```powershell
-python .\postprocess_bili_videos.py --latest-download-manifest --model small --device cuda
+python .\postprocess_bili_videos.py --latest-download-manifest --model large-v3-turbo --device cuda
 ```
 
 Then, for each newly postprocessed video with `postprocess/speech-clean.txt`, the Codex automation should read the cleaned口播稿 itself and write these Feishu `视频` fields as agent-authored content:
@@ -73,7 +73,15 @@ Then, for each newly postprocessed video with `postprocess/speech-clean.txt`, th
 
 Do not copy `postprocess/summary.md` into those fields. That file is local extractive reference material only.
 
-Finally, collect comment insight for the same latest-download manifest:
+Then use the project-local `video-transcript-doc-writer` skill for the same newly postprocessed videos. The automation should read each cleaned transcript, generate a curation JSON under `downloads/manifests/`, and publish or refresh the Feishu `视频口播稿` document:
+
+```powershell
+python .\publish_transcript_docs_to_feishu.py --record-id <record_id> --update-existing --curation-file <curation-json> --manifest-output <manifest-json>
+```
+
+If a record already has a `视频口播稿` URL, update that document in place. If it does not, create a new document; `publish_transcript_docs_to_feishu.py` defaults to the wiki parent token `SvqkwYpPxinVVgk5LPtcRqxnnke`.
+
+Finally, collect comment insight for the same latest-download manifest through `sync_bilibili_comments_to_feishu.py`, which invokes the project-local `bilibili-comments` skill script. Do not add a separate manual CDP health precheck in the daily automation; let the comment skill handle CDP proxy/raw websocket fallback and report its own connection failures. If comment sync fails, classify the run as partial failure and continue reporting all completed download/postprocess/content/doc steps.
 
 ```powershell
 python .\sync_bilibili_comments_to_feishu.py --latest-download-manifest --max-comment-table-rows 30 --delay-ms 5000 --reply-delay-ms 2000 --api-retries 3 --retry-delay-ms 60000 --stop-after-412 2
@@ -113,7 +121,10 @@ For a new BVID:
 7. Write one `爬取任务日志` row at the end.
 8. Postprocess new videos from the latest manifest into local口播稿 artifacts.
 9. Agent reads the cleaned口播稿 and writes `内容摘要` / `关键要点`.
-10. Sync bounded comment insights and representative comments for the same latest manifest.
+10. Agent uses `video-transcript-doc-writer` to generate `口播稿（可读版）` curation JSON.
+11. Publish or refresh the Feishu `视频口播稿` document for each new video and verify the URL in the `视频` table.
+12. Run bounded comment insight sync through the `bilibili-comments` skill path.
+13. If comment sync fails, keep earlier artifacts valid and report it as non-blocking partial failure.
 
 ## Expected Report
 
@@ -127,7 +138,8 @@ Report the latest manifest summary:
 - `created_metric_snapshots`: Feishu `视频数据快照` rows created
 - postprocess summary: processed / skipped / failed
 - content field update count: `内容摘要` / `关键要点`
-- comment sync summary: processed / failed / fetched_rows / new_rows / representative rows written
+- transcript doc summary: created / updated / skipped / failed, curation path(s), manifest path(s), and Base `视频口播稿` readback count
+- comment sync summary: processed / failed / fetched_rows / new_rows / representative rows written, plus connection failure reason if the comment skill reports one
 - manifest path
 - failure examples
 

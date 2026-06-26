@@ -8,6 +8,7 @@ import sys
 import tempfile
 import time
 import urllib.error
+import urllib.parse
 import urllib.request
 from datetime import datetime
 from pathlib import Path
@@ -18,10 +19,9 @@ ROOT = Path(__file__).resolve().parent
 DEFAULT_CREATORS_PATH = ROOT / "douyin-creators.json"
 DEFAULT_OUT_ROOT = ROOT / "downloads" / "douyin"
 MANIFEST_ROOT = ROOT / "downloads" / "manifests"
-DOUYIN_DOWNLOAD_SCRIPT = Path(r"C:\Users\PC\.agents\skills\douyin-download\scripts\dy_yt.py")
 BRIDGE_SCRIPT_CANDIDATES = [
     ROOT / ".agents" / "skills" / "douyin-comments" / "scripts" / "douyin_cdp_bridge.mjs",
-    Path(r"C:\Users\PC\.agents\skills\douyin-download\scripts\douyin_cdp_bridge.mjs"),
+    ROOT / ".agents" / "skills" / "douyin-download" / "scripts" / "douyin_cdp_bridge.mjs",
 ]
 REFERER = "https://www.douyin.com/"
 USER_AGENT = (
@@ -30,9 +30,11 @@ USER_AGENT = (
 )
 CDP_HOST = "127.0.0.1"
 CDP_PORT = 9333
+SHARED_CDP_PROXY_URL = os.environ.get("DOUYIN_CDP_PROXY_URL", "http://127.0.0.1:3456").rstrip("/")
 CDP_BRIDGE_URL = os.environ.get("DOUYIN_CDP_BRIDGE_URL", "http://127.0.0.1:3457").rstrip("/")
 BRIDGE_TABS = {}
 NEXT_BRIDGE_TAB_ID = 1
+CDP_BACKEND = None
 
 
 try:
@@ -157,6 +159,64 @@ def http_json(url, payload=None, timeout=60):
     return body
 
 
+def http_text_json(url, text, timeout=60):
+    request = urllib.request.Request(
+        url,
+        data=str(text or "").encode("utf-8"),
+        headers={"Content-Type": "text/plain; charset=utf-8"},
+    )
+    try:
+        with urllib.request.urlopen(request, timeout=timeout) as response:
+            body = response.read().decode("utf-8", errors="replace")
+    except urllib.error.HTTPError as exc:
+        body = exc.read().decode("utf-8", errors="replace")
+        try:
+            payload = json.loads(body)
+            raise RuntimeError(payload.get("error") or body) from exc
+        except json.JSONDecodeError:
+            raise RuntimeError(body or str(exc)) from exc
+    return json.loads(body or "{}")
+
+
+def shared_proxy_url(path, params=None):
+    query = urllib.parse.urlencode(params or {})
+    return f"{SHARED_CDP_PROXY_URL}{path}" + (f"?{query}" if query else "")
+
+
+def direct_cdp_fallback_enabled():
+    return str(os.environ.get("DOUYIN_ALLOW_DIRECT_CDP") or "").strip().lower() in {"1", "true", "yes", "on"}
+
+
+def ensure_cdp_backend():
+    global CDP_BACKEND
+    if CDP_BACKEND:
+        return CDP_BACKEND
+    proxy_error = None
+    if SHARED_CDP_PROXY_URL:
+        try:
+            health = http_json(f"{SHARED_CDP_PROXY_URL}/health", timeout=3)
+            if (health.get("status") == "ok" or health.get("ok") is True) and health.get("connected") is True:
+                CDP_BACKEND = "proxy"
+                return CDP_BACKEND
+            proxy_error = RuntimeError(
+                "shared proxy is running but not connected to Chrome "
+                f"(connected={health.get('connected')!r}, chromePort={health.get('chromePort')!r})"
+            )
+        except Exception as exc:
+            proxy_error = exc
+    if direct_cdp_fallback_enabled():
+        ensure_cdp_bridge()
+        CDP_BACKEND = "bridge"
+        return CDP_BACKEND
+    detail = f" Shared proxy error: {proxy_error}" if proxy_error else ""
+    raise RuntimeError(
+        f"Shared CDP proxy is not reachable at {SHARED_CDP_PROXY_URL}.{detail} "
+        "Refusing to start the direct Douyin CDP bridge by default because a new direct Chrome "
+        "debugging client can trigger the Chrome authorization prompt. Start/authorize the shared "
+        "web-access proxy once, or set DOUYIN_ALLOW_DIRECT_CDP=1 for an intentional one-off direct fallback."
+    )
+
+
 def ensure_cdp_bridge():
     try:
         return http_json(f"{CDP_BRIDGE_URL}/health", timeout=3)
@@ -200,6 +260,73 @@ def page_expression(code):
 
 
 def cdp_run(steps, tab=None, timeout=90):
+    backend = ensure_cdp_backend()
+    if backend == "proxy":
+        return cdp_run_proxy(steps, tab=tab, timeout=timeout)
+    return cdp_run_bridge(steps, tab=tab, timeout=timeout)
+
+
+def cdp_run_proxy(steps, tab=None, timeout=90):
+    global NEXT_BRIDGE_TAB_ID
+    current = BRIDGE_TABS.get(tab) if tab else None
+    tab_alias = tab
+    result_steps = []
+    for step in steps:
+        if "newTab" in step:
+            spec = step["newTab"]
+            if isinstance(spec, dict):
+                url = spec.get("url") or "about:blank"
+            elif spec is True:
+                url = "about:blank"
+            else:
+                url = str(spec)
+            try:
+                opened = http_json(shared_proxy_url("/new", {"url": url}), timeout=timeout)
+            except Exception as exc:
+                raise RuntimeError(
+                    f"Shared CDP proxy at {SHARED_CDP_PROXY_URL} did not open a tab. "
+                    "Chrome may be waiting for remote-debugging authorization, or the proxy is stale. "
+                    "Approve the shared proxy once or restart the web-access proxy; the direct Douyin bridge "
+                    f"was not started. Underlying error: {exc}"
+                ) from exc
+            tab_alias = f"t{NEXT_BRIDGE_TAB_ID}"
+            NEXT_BRIDGE_TAB_ID += 1
+            current = {"targetId": opened["targetId"]}
+            BRIDGE_TABS[tab_alias] = current
+            result_steps.append({"action": "newTab", "status": "ok", "output": opened})
+        elif "goto" in step:
+            if not current:
+                raise RuntimeError("goto requires an open tab")
+            target = step["goto"].get("url") if isinstance(step["goto"], dict) else step["goto"]
+            output = http_json(
+                shared_proxy_url("/navigate", {"target": current["targetId"], "url": str(target)}),
+                timeout=timeout + 15,
+            )
+            result_steps.append({"action": "goto", "status": "ok", "output": output})
+        elif "sleep" in step:
+            time.sleep(max(0, float(step["sleep"])) / 1000)
+            result_steps.append({"action": "sleep", "status": "ok"})
+        elif "pageFunction" in step:
+            if not current:
+                raise RuntimeError("pageFunction requires an open tab")
+            output = http_text_json(
+                shared_proxy_url("/eval", {"target": current["targetId"]}),
+                page_expression(step["pageFunction"]),
+                timeout=timeout + 15,
+            ).get("value")
+            result_steps.append({"action": "pageFunction", "status": "ok", "output": output})
+        elif "closeTab" in step:
+            close_alias = step["closeTab"] if isinstance(step["closeTab"], str) else tab_alias
+            target = BRIDGE_TABS.pop(close_alias, None) or current
+            if target:
+                http_json(shared_proxy_url("/close", {"target": target["targetId"]}), timeout=timeout)
+            result_steps.append({"action": "closeTab", "status": "ok"})
+        else:
+            raise RuntimeError(f"Unsupported proxy CDP step: {step}")
+    return {"status": "ok", "tab": tab_alias, "steps": result_steps}
+
+
+def cdp_run_bridge(steps, tab=None, timeout=90):
     global NEXT_BRIDGE_TAB_ID
     ensure_cdp_bridge()
     current = BRIDGE_TABS.get(tab) if tab else None

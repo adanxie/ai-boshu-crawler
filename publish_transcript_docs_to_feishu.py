@@ -37,6 +37,8 @@ VIDEO_FIELDS = [
     "关联博主",
     "发布时间",
     "时长秒",
+    "内容摘要",
+    "关键要点",
     "清洗文案路径",
     "原始文案路径",
     "视频文案路径",
@@ -64,7 +66,10 @@ def write_json(path, payload):
 
 def retryable_lark_error(exc):
     text = str(exc)
-    return any(token in text for token in ['"retryable": true', "rate_limit", "99991400", "1254291"])
+    return any(
+        token in text
+        for token in ['"retryable": true', "rate_limit", "99991400", "1254291", '"subtype": "timeout"', "server time out"]
+    )
 
 
 def retry_delay(base_delay, attempt):
@@ -177,15 +182,25 @@ def clean_transcript_paragraphs(text):
 
     paragraphs = []
     current = []
+    current_len = 0
+    marker_re = re.compile(r"^(第[一二三四五六七八九十]+[题部分]|最后|总结|结论|首先|其次|然后|另外|所以|但|而且|比如)")
+
+    def flush_current():
+        nonlocal current, current_len
+        if current:
+            paragraphs.append(" ".join(current).strip())
+            current = []
+            current_len = 0
+
     for line in lines:
         if not line:
-            if current:
-                paragraphs.append(" ".join(current).strip())
-                current = []
+            flush_current()
             continue
+        if current and (marker_re.match(line) or current_len + len(line) > 260):
+            flush_current()
         current.append(line)
-    if current:
-        paragraphs.append(" ".join(current).strip())
+        current_len += len(line)
+    flush_current()
 
     if not paragraphs and text.strip():
         paragraphs = [re.sub(r"\s+", " ", text.strip())]
@@ -209,6 +224,116 @@ def clean_transcript_paragraphs(text):
             output.append(chunk.strip())
 
     return [item for item in output if item]
+
+
+def compact_text(value):
+    if isinstance(value, list):
+        return "\n".join(str(item) for item in value if item)
+    if isinstance(value, dict):
+        return json.dumps(value, ensure_ascii=False)
+    return str(value or "").strip()
+
+
+def split_text_blocks(value):
+    text = compact_text(value)
+    if not text:
+        return []
+    lines = []
+    for raw in text.replace("\r\n", "\n").replace("\r", "\n").splitlines():
+        line = raw.strip()
+        if line:
+            lines.append(line)
+    if len(lines) > 1:
+        return lines
+    parts = re.split(r"(?<=[。！？!?；;])\s*", text)
+    return [part.strip() for part in parts if part.strip()] or [text]
+
+
+def load_curation_file(path):
+    if not path:
+        return {}
+    payload = json.loads(Path(path).read_text(encoding="utf-8"))
+    if isinstance(payload, dict) and "records" in payload:
+        payload = payload["records"]
+    if not isinstance(payload, dict):
+        raise ValueError("--curation-file must be a JSON object or {'records': {...}}")
+    return payload
+
+
+def curation_for_row(curations, row):
+    keys = [
+        row.get("_record_id"),
+        row.get("BVID"),
+        row.get("平台视频ID"),
+        row.get("视频标题"),
+    ]
+    for key in keys:
+        if key and str(key) in curations:
+            value = curations[str(key)]
+            if not isinstance(value, dict):
+                raise ValueError(f"curation for {key} must be an object")
+            return value
+    return {}
+
+
+def auto_readable_sections(paragraphs):
+    if not paragraphs:
+        return [{"heading": "整理稿", "paragraphs": ["本地口播稿为空。"]}]
+    if len(paragraphs) <= 80:
+        return [{"heading": "整理稿", "paragraphs": paragraphs}]
+
+    sections = []
+    chunk_size = 80
+    for start in range(0, len(paragraphs), chunk_size):
+        chunk = paragraphs[start : start + chunk_size]
+        end = start + len(chunk)
+        sections.append({"heading": f"整理稿（第 {start + 1}-{end} 段）", "paragraphs": chunk})
+    return sections
+
+
+def normalize_readable_sections(curation, paragraphs):
+    sections = curation.get("readable_sections")
+    if sections:
+        normalized = []
+        for index, section in enumerate(sections, start=1):
+            if isinstance(section, str):
+                normalized.append({"heading": f"第 {index} 节", "paragraphs": [section]})
+                continue
+            heading = str(section.get("heading") or f"第 {index} 节")
+            paras = section.get("paragraphs") or section.get("content") or []
+            if isinstance(paras, str):
+                paras = split_text_blocks(paras)
+            normalized.append({"heading": heading, "paragraphs": [str(item).strip() for item in paras if str(item).strip()]})
+        return normalized
+    return auto_readable_sections(paragraphs)
+
+
+def xml_paragraph_blocks(value, empty_text):
+    blocks = split_text_blocks(value)
+    if not blocks:
+        return [f"<p>{xml_text(empty_text)}</p>"]
+    if len(blocks) == 1:
+        return [f"<p>{xml_text(blocks[0])}</p>"]
+    return ["<ul>"] + [f"<li>{xml_text(item)}</li>" for item in blocks] + ["</ul>"]
+
+
+def xml_readable_sections(sections):
+    body = []
+    for section in sections:
+        heading = section.get("heading") or "整理稿"
+        body.append(f"<h3>{xml_text(heading)}</h3>")
+        paragraphs = section.get("paragraphs") or []
+        if not paragraphs:
+            body.append("<p>暂无内容。</p>")
+        else:
+            body.extend(f"<p>{xml_text(paragraph)}</p>" for paragraph in paragraphs)
+    return body
+
+
+def apply_paragraph_limit(paragraphs, limit):
+    if limit is None or limit < 0 or len(paragraphs) <= limit:
+        return paragraphs, False
+    return paragraphs[:limit], True
 
 
 def xml_text(value):
@@ -244,13 +369,31 @@ def doc_title(row, creators_by_record_id):
     return " - ".join(parts)[:120]
 
 
-def build_doc_xml(row, source_field, source_path, transcript_text, creators_by_record_id):
+def build_doc_xml(
+    row,
+    source_field,
+    source_path,
+    transcript_text,
+    creators_by_record_id,
+    curation=None,
+    max_readable_paragraphs=None,
+    max_raw_paragraphs=None,
+):
+    curation = curation or {}
     title = doc_title(row, creators_by_record_id)
     platform = infer_platform(row)
     creator = creator_names(row, creators_by_record_id)
     video_id = row.get("BVID") or row.get("平台视频ID") or ""
     video_url = xml_url(row.get("视频链接"))
     paragraphs = clean_transcript_paragraphs(transcript_text)
+    agent_assisted = bool(curation.get("readable_sections"))
+    readable_input = paragraphs
+    readable_truncated = False
+    if not agent_assisted:
+        readable_input, readable_truncated = apply_paragraph_limit(paragraphs, max_readable_paragraphs)
+    raw_paragraphs, raw_truncated = apply_paragraph_limit(paragraphs, max_raw_paragraphs)
+    readable_sections = normalize_readable_sections(curation, readable_input)
+    quality_note = compact_text(curation.get("quality_note"))
 
     info_rows = [
         ("平台", platform),
@@ -261,6 +404,7 @@ def build_doc_xml(row, source_field, source_path, transcript_text, creators_by_r
         ("时长秒", row.get("时长秒") if row.get("时长秒") is not None else ""),
         ("口播稿来源", source_field),
         ("本地来源路径", str(source_path)),
+        ("可读稿生成方式", "agent 辅助精修" if agent_assisted else "自动清理分段"),
         ("发布到文档时间", now_str()),
     ]
     table_rows = "\n".join(
@@ -277,9 +421,39 @@ def build_doc_xml(row, source_field, source_path, transcript_text, creators_by_r
     ]
     if video_url:
         body.extend(["<h2>原视频链接</h2>", f'<p><a type="url-preview" href="{video_url}">打开原视频</a></p>'])
-    body.append("<h2>正文口播稿</h2>")
-    if paragraphs:
-        body.extend(f"<p>{xml_text(paragraph)}</p>" for paragraph in paragraphs)
+    body.append("<h2>内容摘要</h2>")
+    body.extend(xml_paragraph_blocks(row.get("内容摘要"), "Base 记录暂无内容摘要。"))
+    body.append("<h2>关键要点</h2>")
+    body.extend(xml_paragraph_blocks(row.get("关键要点"), "Base 记录暂无关键要点。"))
+    body.append("<h2>口播稿（可读版）</h2>")
+    if quality_note:
+        body.extend(
+            [
+                '<callout emoji="📝" background-color="light-yellow" border-color="yellow">',
+                f"<p>{xml_text(quality_note)}</p>",
+                "</callout>",
+            ]
+        )
+    if readable_truncated:
+        body.append(
+            f"<p>{xml_text(f'该视频转写稿较长，可读版仅展示前 {len(readable_input)} 段；完整稿请以本地来源文件为准。')}</p>"
+        )
+    body.extend(xml_readable_sections(readable_sections))
+    body.append("<h2>原始转写稿与来源说明</h2>")
+    body.append(f"<p>{xml_text(f'来源字段：{source_field}；本地路径：{source_path}')}</p>")
+    if agent_assisted:
+        body.append("<p>上方可读版由 agent 在原始转写稿基础上做保守整理，重点处理断句、分段、小标题和明显 ASR 错字；无法确认的内容不做强行改写。</p>")
+    else:
+        body.append("<p>上方可读版仅做规则分段和结构整理，未做语义级改写。</p>")
+    body.append("<h3>原始转写稿</h3>")
+    if raw_truncated:
+        body.append(
+            f"<p>{xml_text(f'原始转写稿共 {len(paragraphs)} 段，文档仅展示前 {len(raw_paragraphs)} 段；完整稿请查看上方本地路径。')}</p>"
+        )
+    if raw_paragraphs:
+        body.extend(f"<p>{xml_text(paragraph)}</p>" for paragraph in raw_paragraphs)
+    elif paragraphs:
+        body.append("<p>原始转写稿正文已在文档中省略；完整稿请查看上方本地路径。</p>")
     else:
         body.append("<p>本地口播稿为空。</p>")
     return "\n".join(body)
@@ -317,6 +491,43 @@ def run_docs_create(config, xml_content, *, parent_token=None, parent_position=N
         data = bili.safe_json_from_stdout(result.stdout)
         if not data.get("ok"):
             raise RuntimeError(f"docs +create returned not ok: {json.dumps(data, ensure_ascii=False)[:2000]}")
+        return data
+    finally:
+        content_path.unlink(missing_ok=True)
+
+
+def run_docs_update_overwrite(config, doc_url, xml_content, *, dry_run=False, attempts=6, base_delay=20.0):
+    tmp_dir = ROOT / ".tmp-lark"
+    tmp_dir.mkdir(exist_ok=True)
+    with tempfile.NamedTemporaryFile("w", encoding="utf-8", suffix=".xml", dir=tmp_dir, delete=False) as handle:
+        handle.write(xml_content)
+        content_path = Path(handle.name)
+    try:
+        args = [
+            "lark-cli",
+            "--profile",
+            config["profile"],
+            "docs",
+            "+update",
+            "--api-version",
+            "v2",
+            "--as",
+            "user",
+            "--doc",
+            doc_url,
+            "--command",
+            "overwrite",
+            "--content",
+            f"@{content_path.relative_to(ROOT)}",
+            "--format",
+            "json",
+        ]
+        if dry_run:
+            args.append("--dry-run")
+        result = run_command_with_retry(args, timeout=180, attempts=attempts, base_delay=base_delay)
+        data = bili.safe_json_from_stdout(result.stdout)
+        if not data.get("ok"):
+            raise RuntimeError(f"docs +update returned not ok: {json.dumps(data, ensure_ascii=False)[:2000]}")
         return data
     finally:
         content_path.unlink(missing_ok=True)
@@ -415,10 +626,16 @@ def select_rows(rows, args):
     return selected[:limit] if limit is not None else selected
 
 
-def process_row(config, row, creators_by_record_id, args):
+def process_row(config, row, creators_by_record_id, curations, args):
     record_id = row["_record_id"]
     existing_url = extract_url(row.get(TRANSCRIPT_FIELD))
-    if existing_url and not args.overwrite:
+    if not existing_url and args.existing_only:
+        return {
+            "status": "skipped",
+            "reason": "no_existing_doc_url",
+            "record_id": record_id,
+        }
+    if existing_url and not args.overwrite and not args.update_existing:
         return {
             "status": "skipped",
             "reason": "existing_doc_url",
@@ -435,7 +652,23 @@ def process_row(config, row, creators_by_record_id, args):
         }
 
     transcript_text = read_text(source_path)
-    xml_content = build_doc_xml(row, source_field, source_path, transcript_text, creators_by_record_id)
+    curation = curation_for_row(curations, row)
+    paragraphs = clean_transcript_paragraphs(transcript_text)
+    agent_assisted = bool(curation.get("readable_sections"))
+    readable_preview_paragraphs, readable_truncated = (
+        (paragraphs, False) if agent_assisted else apply_paragraph_limit(paragraphs, args.max_readable_paragraphs)
+    )
+    raw_preview_paragraphs, raw_truncated = apply_paragraph_limit(paragraphs, args.max_raw_paragraphs)
+    xml_content = build_doc_xml(
+        row,
+        source_field,
+        source_path,
+        transcript_text,
+        creators_by_record_id,
+        curation,
+        max_readable_paragraphs=args.max_readable_paragraphs,
+        max_raw_paragraphs=args.max_raw_paragraphs,
+    )
     preview = {
         "record_id": record_id,
         "platform": infer_platform(row),
@@ -443,9 +676,27 @@ def process_row(config, row, creators_by_record_id, args):
         "doc_title": doc_title(row, creators_by_record_id),
         "source_transcript_path": str(source_path),
         "source_field": source_field,
-        "paragraphs": len(clean_transcript_paragraphs(transcript_text)),
+        "paragraphs": len(paragraphs),
+        "readable_paragraphs_included": len(readable_preview_paragraphs),
+        "readable_truncated": readable_truncated,
+        "raw_paragraphs_included": len(raw_preview_paragraphs),
+        "raw_truncated": raw_truncated,
+        "agent_assisted": agent_assisted,
+        "will_update_existing": bool(existing_url and args.update_existing and not args.overwrite),
         "will_overwrite": bool(existing_url and args.overwrite),
     }
+    if existing_url and args.update_existing and not args.overwrite:
+        if args.dry_run:
+            return {"status": "updated", "dry_run": True, "doc_url": existing_url, **preview}
+        run_docs_update_overwrite(
+            config,
+            existing_url,
+            xml_content,
+            attempts=args.retry_attempts,
+            base_delay=args.retry_delay_seconds,
+        )
+        return {"status": "updated", "doc_url": existing_url, **preview}
+
     if args.dry_run:
         return {"status": "created" if not existing_url else "updated", "dry_run": True, **preview}
 
@@ -478,12 +729,17 @@ def parse_args():
     parser.add_argument("--max-records", type=int, help="Maximum records to process. Default: 1 unless --record-id is set.")
     parser.add_argument("--dry-run", action="store_true", help="Preview selected records without creating docs or writing Base.")
     parser.add_argument("--overwrite", action="store_true", help=f"Overwrite existing {TRANSCRIPT_FIELD} URLs. Default skips non-empty values.")
+    parser.add_argument("--update-existing", action="store_true", help="Update the existing Feishu doc URL in place instead of creating a duplicate.")
+    parser.add_argument("--existing-only", action="store_true", help=f"Only process records with an existing {TRANSCRIPT_FIELD} URL; never create new docs.")
+    parser.add_argument("--curation-file", help="Optional JSON mapping record IDs/BVIDs to agent-readable sections and quality notes.")
     parser.add_argument("--parent-token", help="Optional Feishu folder/wiki parent token for created docs.")
     parser.add_argument("--parent-position", help="Optional parent position such as my_library.")
     parser.add_argument("--manifest-output", help="Optional manifest output path.")
     parser.add_argument("--sleep-seconds", type=float, default=7.0, help="Seconds to wait between real document creations. Default: 7.")
     parser.add_argument("--retry-attempts", type=int, default=6, help="Retry attempts for retryable lark-cli rate-limit/write errors. Default: 6.")
     parser.add_argument("--retry-delay-seconds", type=float, default=20.0, help="Initial retry delay for retryable lark-cli errors. Default: 20.")
+    parser.add_argument("--max-readable-paragraphs", type=int, help="For automatic readable drafts, include only the first N transcript paragraphs. Default: no cap.")
+    parser.add_argument("--max-raw-paragraphs", type=int, help="Include only the first N paragraphs in the raw transcript section; 0 omits raw body. Default: no cap.")
     return parser.parse_args()
 
 
@@ -504,12 +760,14 @@ def main():
         "field": None,
         "args": vars(args),
         "created": [],
+        "updated": [],
         "skipped": [],
         "failed": [],
         "summary": {},
     }
     try:
         manifest["field"] = ensure_transcript_field(config, dry_run=args.dry_run)
+        curations = load_curation_file(args.curation_file)
         creators_by_record_id = load_creators(config)
         rows = select_rows(load_video_rows(config), args)
         if not rows:
@@ -517,8 +775,8 @@ def main():
             write_json(manifest_path, manifest)
         for index, row in enumerate(rows):
             try:
-                result = process_row(config, row, creators_by_record_id, args)
-                bucket = "created" if result.get("status") in {"created", "updated"} else "skipped"
+                result = process_row(config, row, creators_by_record_id, curations, args)
+                bucket = result.get("status") if result.get("status") in {"created", "updated", "skipped"} else "skipped"
                 manifest[bucket].append(result)
                 print(json.dumps(result, ensure_ascii=False))
             except Exception as exc:
@@ -531,6 +789,7 @@ def main():
         manifest["ended_at"] = now_str()
         manifest["summary"] = {
             "created": len(manifest["created"]),
+            "updated": len(manifest["updated"]),
             "skipped": len(manifest["skipped"]),
             "failed": len(manifest["failed"]),
             "manifest_path": str(manifest_path),

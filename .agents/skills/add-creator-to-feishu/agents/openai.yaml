@@ -1,0 +1,4 @@
+interface:
+  display_name: "Add Creator to Feishu"
+  short_description: "从主页链接解析博主资料、去重并写入飞书博主表记录中"
+  default_prompt: "Use $add-creator-to-feishu to add a B站 or 抖音 creator homepage URL to the Feishu 博主 table."

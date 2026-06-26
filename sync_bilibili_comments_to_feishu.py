@@ -742,7 +742,7 @@ def batch_create_records(config, table_id, fields, rows):
 
 def sync_one_video(config, comments_table_id, row, args):
     bvid = str(row.get("BVID") or "").strip()
-    video = str(row.get("视频链接") or "").strip() or bvid
+    video = bvid
     video_record_id = row["_record_id"]
     out_dir = COMMENTS_ROOT / bvid
     out_dir.mkdir(parents=True, exist_ok=True)
@@ -822,7 +822,7 @@ def sync_video_batch(config, comments_table_id, rows, args):
         out_dir = COMMENTS_ROOT / bvid
         out_dir.mkdir(parents=True, exist_ok=True)
         output_path = out_dir / f"{ts_slug()}-comments.jsonl"
-        video = str(row.get("视频链接") or "").strip() or bvid
+        video = bvid
         jobs.append({"video": video, "bvid": bvid, "output": str(output_path)})
         by_bvid[bvid] = {"row": row, "output_path": output_path}
     stats = fetch_comments_batch(

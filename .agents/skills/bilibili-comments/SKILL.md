@@ -9,7 +9,7 @@ description: Fetch and export all comments from a Bilibili video, including firs
 
 Use the bundled script for comment export. Do not manually copy cookies.
 
-1. Ensure Chrome is open and remote debugging is enabled at `chrome://inspect/#remote-debugging`.
+1. Ensure Chrome is open and remote debugging is enabled at `chrome://inspect/#remote-debugging`. The bundled script first tries the project-local CDP proxy at `http://127.0.0.1:3456`, then falls back to the raw Chrome `DevToolsActivePort` websocket.
 2. Run:
 
 ```powershell
@@ -49,6 +49,7 @@ node E:\projects\codexProjects\AI博主爬取\.agents\skills\bilibili-comments\s
 - `--no-replies`: Optional. Export only first-level comments.
 - `--delay-ms <n>`: Optional. Delay between root-comment API pages. Default `500`.
 - `--reply-delay-ms <n>`: Optional. Delay between reply API pages. Default `300`.
+- `--cdp-proxy-url <url>`: Optional local CDP proxy. Default `http://127.0.0.1:3456`; pass an empty string to disable and force raw Chrome websocket fallback.
 - `--keep-tab`: Optional. Keep the temporary Bilibili tab open for debugging.
 
 ## Output Schema
@@ -81,7 +82,8 @@ Each JSONL row uses this shape:
 ## Reliability Notes
 
 - The script fetches from inside the logged-in Chrome page context, so it uses the browser's current Bilibili login state without printing or exporting cookies.
-- Chrome remote debugging is a server, but each Node run is still a new CDP client websocket connection. Batch mode avoids repeated client connections inside a multi-video crawl.
+- Prefer the local CDP proxy when available because it reuses the user's authorized browser connection. Raw `DevToolsActivePort` websocket fallback is still supported for diagnostics.
+- Chrome remote debugging is a server, but raw Node runs are new CDP client websocket connections. Batch mode avoids repeated client connections inside a multi-video crawl.
 - If connection times out, ask the user to keep Chrome open, confirm any browser authorization dialog, and retry.
 - If `chrome://inspect/#remote-debugging` shows no running server, ask the user to toggle "Allow remote debugging for this browser instance" off and on.
 - For very large videos, increase delays instead of running tight loops.

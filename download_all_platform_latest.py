@@ -199,9 +199,70 @@ def build_douyin_enrich_command(args):
     return cmd
 
 
+def build_xiaohongshu_download_command(args):
+    cmd = [
+        sys.executable,
+        str(ROOT / "download_xiaohongshu_latest.py"),
+        "--from-feishu",
+        "--videos-per-creator",
+        str(args.xiaohongshu_videos_per_creator),
+        "--limit",
+        str(args.xiaohongshu_profile_limit),
+        "--skill-timeout",
+        str(args.xiaohongshu_skill_timeout),
+    ]
+    if args.xiaohongshu_max_creators is not None:
+        cmd.extend(["--max-creators", str(args.xiaohongshu_max_creators)])
+    if args.xiaohongshu_max_total_videos is not None:
+        cmd.extend(["--max-total-videos", str(args.xiaohongshu_max_total_videos)])
+    if args.dry_run:
+        cmd.append("--dry-run")
+    if args.no_xiaohongshu_skip_existing:
+        cmd.append("--no-skip-existing-feishu")
+    if args.xiaohongshu_profile_order:
+        cmd.append("--profile-order")
+    return cmd
+
+
+def build_xiaohongshu_sync_command(manifest_path, *, dry_run=False):
+    cmd = [
+        sys.executable,
+        str(ROOT / "sync_xiaohongshu_to_feishu.py"),
+        "--manifest",
+        str(manifest_path),
+    ]
+    if dry_run:
+        cmd.append("--dry-run")
+    return cmd
+
+
+def build_xiaohongshu_comments_command(args, manifest_path):
+    cmd = [
+        sys.executable,
+        str(ROOT / "sync_xiaohongshu_comments_to_feishu.py"),
+        "--manifest",
+        str(manifest_path),
+        "--max-videos",
+        str(args.xiaohongshu_comments_max_videos),
+        "--cooldown-ms",
+        str(args.xiaohongshu_comments_cooldown_ms),
+        "--max-scroll-rounds",
+        str(args.xiaohongshu_comments_max_scroll_rounds),
+        "--max-reply-rounds",
+        str(args.xiaohongshu_comments_max_reply_rounds),
+        "--max-comment-table-rows",
+        str(args.xiaohongshu_comments_max_table_rows),
+    ]
+    if args.xiaohongshu_comments_no_images:
+        cmd.append("--no-images")
+    if args.xiaohongshu_comments_local_only:
+        cmd.append("--local-only")
+    return cmd
+
+
 def parse_args():
-    parser = argparse.ArgumentParser(description="Run latest-video ingestion for Bilibili and Douyin creators.")
-    parser.add_argument("--platform", choices=["all", "bili", "douyin"], default="all")
+    parser = argparse.ArgumentParser(description="Run latest-video ingestion for Bilibili, Douyin, and Xiaohongshu creators.")
+    parser.add_argument("--platform", choices=["all", "bili", "douyin", "xiaohongshu"], default="all")
     parser.add_argument("--dry-run", action="store_true", help="Do not write or download Bili; parse Douyin only.")
     parser.add_argument("--stop-on-error", action="store_true")
 
@@ -227,6 +288,22 @@ def parse_args():
         action="store_true",
         help="When syncing Douyin, also create Douyin video rows for creators that already have a Bili MID.",
     )
+
+    parser.add_argument("--xiaohongshu-videos-per-creator", type=int, default=1)
+    parser.add_argument("--xiaohongshu-max-creators", type=int, default=None)
+    parser.add_argument("--xiaohongshu-max-total-videos", type=int, default=None)
+    parser.add_argument("--xiaohongshu-profile-limit", type=int, default=20)
+    parser.add_argument("--xiaohongshu-profile-order", action="store_true")
+    parser.add_argument("--xiaohongshu-skill-timeout", type=int, default=600)
+    parser.add_argument("--no-xiaohongshu-skip-existing", action="store_true")
+    parser.add_argument("--xiaohongshu-comments", action="store_true", help="After Xiaohongshu sync, fetch comments for a small bounded set.")
+    parser.add_argument("--xiaohongshu-comments-local-only", action="store_true", help="Fetch Xiaohongshu comments locally without Feishu comment writes.")
+    parser.add_argument("--xiaohongshu-comments-max-videos", type=int, default=1)
+    parser.add_argument("--xiaohongshu-comments-cooldown-ms", type=int, default=120000)
+    parser.add_argument("--xiaohongshu-comments-max-scroll-rounds", type=int, default=28)
+    parser.add_argument("--xiaohongshu-comments-max-reply-rounds", type=int, default=14)
+    parser.add_argument("--xiaohongshu-comments-max-table-rows", type=int, default=30)
+    parser.add_argument("--xiaohongshu-comments-no-images", action="store_true")
     return parser.parse_args()
 
 
@@ -309,6 +386,60 @@ def main():
                     result["ended_at"] = now_str()
                     write_json(MANIFEST_ROOT / f"{ts_slug()}-all-platform-latest.json", result)
                     raise SystemExit(enrich_step["returncode"])
+
+    if platform_enabled(args, "xiaohongshu"):
+        before = time.time()
+        step = run_step("xiaohongshu_download", build_xiaohongshu_download_command(args), timeout=None)
+        result["steps"].append(step)
+        xhs_manifest = latest_manifest("*-xiaohongshu-latest-download.json", before)
+        if xhs_manifest:
+            result["manifests"]["xiaohongshu_download"] = str(xhs_manifest)
+            xhs_summary = read_manifest_summary(xhs_manifest)
+            result["summaries"]["xiaohongshu_download"] = xhs_summary
+        else:
+            xhs_summary = None
+        if step["returncode"] != 0:
+            result["failures"].append({"step": "xiaohongshu_download", "returncode": step["returncode"]})
+            if args.stop_on_error:
+                result["ended_at"] = now_str()
+                write_json(MANIFEST_ROOT / f"{ts_slug()}-all-platform-latest.json", result)
+                raise SystemExit(step["returncode"])
+        if xhs_manifest and (args.dry_run or (xhs_summary or {}).get("downloaded", 0) > 0):
+            sync_before = time.time()
+            sync_step = run_step(
+                "xiaohongshu_feishu_sync",
+                build_xiaohongshu_sync_command(xhs_manifest, dry_run=args.dry_run),
+                timeout=None,
+            )
+            result["steps"].append(sync_step)
+            sync_manifest = latest_manifest("*-xiaohongshu-feishu-sync.json", sync_before)
+            if sync_manifest:
+                result["manifests"]["xiaohongshu_feishu_sync"] = str(sync_manifest)
+                result["summaries"]["xiaohongshu_feishu_sync"] = read_manifest_summary(sync_manifest)
+            if sync_step["returncode"] != 0:
+                result["failures"].append({"step": "xiaohongshu_feishu_sync", "returncode": sync_step["returncode"]})
+                if args.stop_on_error:
+                    result["ended_at"] = now_str()
+                    write_json(MANIFEST_ROOT / f"{ts_slug()}-all-platform-latest.json", result)
+                    raise SystemExit(sync_step["returncode"])
+        if not args.dry_run and args.xiaohongshu_comments and xhs_manifest and (xhs_summary or {}).get("downloaded", 0) > 0:
+            comments_before = time.time()
+            comments_step = run_step(
+                "xiaohongshu_comments_sync",
+                build_xiaohongshu_comments_command(args, xhs_manifest),
+                timeout=None,
+            )
+            result["steps"].append(comments_step)
+            comments_manifest = latest_manifest("*-xiaohongshu-comments-sync.json", comments_before)
+            if comments_manifest:
+                result["manifests"]["xiaohongshu_comments_sync"] = str(comments_manifest)
+                result["summaries"]["xiaohongshu_comments_sync"] = read_manifest_summary(comments_manifest)
+            if comments_step["returncode"] != 0:
+                result["failures"].append({"step": "xiaohongshu_comments_sync", "returncode": comments_step["returncode"]})
+                if args.stop_on_error:
+                    result["ended_at"] = now_str()
+                    write_json(MANIFEST_ROOT / f"{ts_slug()}-all-platform-latest.json", result)
+                    raise SystemExit(comments_step["returncode"])
 
     result["ended_at"] = now_str()
     result["summary"] = {

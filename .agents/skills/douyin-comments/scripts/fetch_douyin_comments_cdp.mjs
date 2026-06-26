@@ -6,7 +6,18 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 
 const AWEME_ID_RE = /\b\d{16,22}\b/;
+const DEFAULT_CDP_PROXY_URL = "http://127.0.0.1:3456";
 const DEFAULT_BRIDGE_URL = "http://127.0.0.1:3457";
+const TRUE_VALUES = new Set(["1", "true", "yes", "on"]);
+
+function truthy(value) {
+  return TRUE_VALUES.has(String(value || "").trim().toLowerCase());
+}
+
+function normalizeUrl(value) {
+  const text = String(value ?? "").trim().replace(/\/+$/, "");
+  return text || null;
+}
 
 function parseArgs(argv) {
   const args = {
@@ -20,7 +31,9 @@ function parseArgs(argv) {
     initialWaitMs: 8000,
     requestTimeoutMs: 15000,
     evalTimeoutMs: 300000,
+    cdpProxyUrl: process.env.DOUYIN_CDP_PROXY_URL ?? DEFAULT_CDP_PROXY_URL,
     bridgeUrl: process.env.DOUYIN_CDP_BRIDGE_URL || DEFAULT_BRIDGE_URL,
+    allowDirectBridge: truthy(process.env.DOUYIN_ALLOW_DIRECT_CDP),
     directCdp: false,
     keepTab: false,
   };
@@ -37,7 +50,9 @@ function parseArgs(argv) {
     else if (arg === "--initial-wait-ms") args.initialWaitMs = Number(argv[++i]);
     else if (arg === "--request-timeout-ms") args.requestTimeoutMs = Number(argv[++i]);
     else if (arg === "--eval-timeout-ms") args.evalTimeoutMs = Number(argv[++i]);
+    else if (arg === "--cdp-proxy-url") args.cdpProxyUrl = argv[++i];
     else if (arg === "--bridge-url") args.bridgeUrl = argv[++i];
+    else if (arg === "--allow-direct-bridge") args.allowDirectBridge = true;
     else if (arg === "--direct-cdp") args.directCdp = true;
     else if (arg === "--keep-tab") args.keepTab = true;
     else if (!args.url) args.url = arg;
@@ -102,23 +117,44 @@ function sleep(ms) {
 }
 
 async function httpJson(url, options = {}) {
-  const response = await fetch(url, {
-    method: options.method || "GET",
-    headers: options.body ? { "content-type": "application/json" } : undefined,
-    body: options.body ? JSON.stringify(options.body) : undefined,
-    signal: options.signal,
-  });
-  const text = await response.text();
-  let payload = null;
+  const timeoutMs = options.timeoutMs || 0;
+  const controller = !options.signal && timeoutMs > 0 ? new AbortController() : null;
+  const timer = controller ? setTimeout(() => controller.abort(), timeoutMs) : null;
+  const headers = { ...(options.headers || {}) };
+  let body = undefined;
+  if (Object.hasOwn(options, "rawBody")) {
+    body = String(options.rawBody ?? "");
+    if (!headers["content-type"]) headers["content-type"] = "text/plain; charset=utf-8";
+  } else if (Object.hasOwn(options, "body")) {
+    body = JSON.stringify(options.body);
+    if (!headers["content-type"]) headers["content-type"] = "application/json";
+  }
   try {
-    payload = JSON.parse(text);
-  } catch {
-    payload = { ok: false, error: text };
+    const response = await fetch(url, {
+      method: options.method || "GET",
+      headers: Object.keys(headers).length ? headers : undefined,
+      body,
+      signal: options.signal || controller?.signal,
+    });
+    const text = await response.text();
+    let payload = null;
+    try {
+      payload = JSON.parse(text);
+    } catch {
+      payload = { ok: false, error: text };
+    }
+    if (!response.ok || payload?.ok === false || payload?.error) {
+      throw new Error(payload?.error || `HTTP ${response.status} from ${url}`);
+    }
+    return payload;
+  } catch (error) {
+    if (error?.name === "AbortError") {
+      throw new Error(`HTTP request timed out after ${timeoutMs}ms: ${url}`);
+    }
+    throw error;
+  } finally {
+    if (timer) clearTimeout(timer);
   }
-  if (!response.ok || payload?.ok === false) {
-    throw new Error(payload?.error || `HTTP ${response.status} from ${url}`);
-  }
-  return payload;
 }
 
 async function waitForBridge(bridgeUrl, timeoutMs = 90000) {
@@ -276,6 +312,53 @@ async function evaluate(cdp, sessionId, expression, timeoutMs) {
   return result.result?.value;
 }
 
+class WebAccessProxyClient {
+  constructor(proxyUrl) {
+    this.proxyUrl = normalizeUrl(proxyUrl);
+    if (!this.proxyUrl) throw new Error("CDP proxy URL is empty.");
+  }
+
+  async connect() {
+    const health = await httpJson(`${this.proxyUrl}/health`, { timeoutMs: 5000 });
+    if (!(health.status === "ok" || health.ok === true) || health.connected !== true) {
+      throw new Error(
+        `shared proxy is running but not connected to Chrome (connected=${JSON.stringify(health.connected)}, chromePort=${JSON.stringify(health.chromePort)})`,
+      );
+    }
+    return health;
+  }
+
+  async open(url) {
+    const created = await httpJson(
+      `${this.proxyUrl}/new?url=${encodeURIComponent(url)}`,
+      { timeoutMs: 60000 },
+    );
+    if (!created.targetId) throw new Error(`CDP proxy did not return targetId: ${JSON.stringify(created)}`);
+    return { targetId: created.targetId, sessionId: created.targetId };
+  }
+
+  async evaluate(sessionId, expression, timeoutMs) {
+    const result = await httpJson(
+      `${this.proxyUrl}/eval?target=${encodeURIComponent(sessionId)}`,
+      {
+        method: "POST",
+        rawBody: expression,
+        timeoutMs: timeoutMs + 10000,
+      },
+    );
+    return result.value;
+  }
+
+  async closeTarget(targetId) {
+    await httpJson(
+      `${this.proxyUrl}/close?target=${encodeURIComponent(targetId)}`,
+      { timeoutMs: 10000 },
+    );
+  }
+
+  close() {}
+}
+
 class BridgeClient {
   constructor(bridgeUrl) {
     this.bridgeUrl = bridgeUrl.replace(/\/$/, "");
@@ -335,17 +418,47 @@ async function main() {
 
   let client = null;
   let active = null;
+  let cdpMode = null;
   if (args.directCdp) {
     active = readDevToolsActivePort();
     const cdp = await CDP.connect(`ws://127.0.0.1:${active.port}${active.wsPath}`);
     client = new DirectClient(cdp);
+    cdpMode = "direct";
   } else {
-    const health = await ensureBridge(args.bridgeUrl);
-    client = new BridgeClient(args.bridgeUrl);
-    active = {
-      port: health.chrome_port || null,
-      file: health.devtools_active_port || "held by douyin_cdp_bridge",
-    };
+    const proxyUrl = normalizeUrl(args.cdpProxyUrl);
+    let proxyError = null;
+    if (proxyUrl) {
+      try {
+        client = new WebAccessProxyClient(proxyUrl);
+        const health = await client.connect();
+        active = {
+          port: health.chromePort || null,
+          file: "held by web-access cdp-proxy",
+        };
+        cdpMode = "web_access_proxy";
+      } catch (error) {
+        client = null;
+        proxyError = error;
+      }
+    }
+    if (!client) {
+      if (!args.allowDirectBridge) {
+        const detail = proxyError ? ` Shared proxy error: ${proxyError.message}` : "";
+        throw new Error(
+          `Shared CDP proxy is not usable at ${proxyUrl || "(disabled)"}.${detail} ` +
+          "Refusing to start the direct Douyin CDP bridge by default because a new direct Chrome " +
+          "debugging client can trigger the Chrome authorization prompt. Start/authorize the shared " +
+          "web-access proxy once, or pass --allow-direct-bridge or set DOUYIN_ALLOW_DIRECT_CDP=1 for an intentional one-off direct fallback.",
+        );
+      }
+      const health = await ensureBridge(args.bridgeUrl);
+      client = new BridgeClient(args.bridgeUrl);
+      active = {
+        port: health.chrome_port || null,
+        file: health.devtools_active_port || "held by douyin_cdp_bridge",
+      };
+      cdpMode = "direct_bridge";
+    }
   }
   let targetId = null;
   let sessionId = null;
@@ -353,8 +466,10 @@ async function main() {
     aweme_id: awemeId,
     video_url: videoUrl,
     out_dir: outDir,
-    cdp_mode: args.directCdp ? "direct" : "bridge",
-    bridge_url: args.directCdp ? null : args.bridgeUrl,
+    cdp_mode: cdpMode,
+    cdp_proxy_url: cdpMode === "web_access_proxy" ? normalizeUrl(args.cdpProxyUrl) : null,
+    bridge_url: cdpMode === "direct_bridge" ? args.bridgeUrl : null,
+    direct_bridge_allowed: args.allowDirectBridge,
     devtools_active_port: { port: active.port, path: active.file },
     started_at: new Date().toISOString(),
     steps: [],
@@ -605,7 +720,7 @@ async function main() {
     const all = {
       aweme_id: awemeId,
       video_url: videoUrl,
-      source: "Chrome DevToolsActivePort: /comment/list/ plus signed /comment/list/reply/",
+      source: `${metadata.cdp_mode}: /comment/list/ plus signed /comment/list/reply/`,
       reported_total: rootData.reported_total,
       root_count: rootData.fetched_root_comments,
       root_pages: rootData.root_pages,

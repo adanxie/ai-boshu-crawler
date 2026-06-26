@@ -1,0 +1,4 @@
+interface:
+  display_name: "Xiaohongshu video comments download"
+  short_description: "Download full video comments with replies and images"
+  default_prompt: "Use this skill to download all comments for a Xiaohongshu video note."

@@ -30,6 +30,7 @@ Options:
   --retry-delay-ms <n>      Base delay before retrying transient API failures. Default: 15000.
   --stop-after-412 <n>      Stop a batch after this many consecutive HTTP 412 failures. Default: 3.
   --keep-tab                Keep the temporary Bilibili tab open.
+  --cdp-proxy-url <url>     Optional local CDP proxy. Default: http://127.0.0.1:3456; pass "" to disable.
   --cdp-endpoint <ws-url>   Optional explicit browser websocket endpoint.
 `);
 }
@@ -46,6 +47,7 @@ function parseArgs(argv) {
     replyPs: 20,
     mode: 3,
     keepTab: false,
+    cdpProxyUrl: process.env.BILIBILI_CDP_PROXY_URL ?? "http://127.0.0.1:3456",
   };
   for (let i = 0; i < argv.length; i++) {
     const arg = argv[i];
@@ -66,6 +68,7 @@ function parseArgs(argv) {
     else if (arg === "--retry-delay-ms") out.retryDelayMs = Number(next());
     else if (arg === "--stop-after-412") out.stopAfter412 = Number(next());
     else if (arg === "--keep-tab") out.keepTab = true;
+    else if (arg === "--cdp-proxy-url") out.cdpProxyUrl = next();
     else if (arg === "--cdp-endpoint") out.cdpEndpoint = next();
     else throw new Error(`Unknown argument: ${arg}`);
   }
@@ -137,6 +140,43 @@ function checkPort(port) {
   });
 }
 
+function normalizeProxyUrl(value) {
+  const text = String(value ?? "").trim().replace(/\/+$/, "");
+  return text || null;
+}
+
+async function httpJson(url, options = {}) {
+  const controller = new AbortController();
+  const timeoutMs = options.timeoutMs || 30000;
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
+  try {
+    const response = await fetch(url, {
+      method: options.method || "GET",
+      headers: options.headers,
+      body: options.body,
+      signal: controller.signal,
+    });
+    const text = await response.text();
+    let payload = null;
+    try {
+      payload = JSON.parse(text);
+    } catch {
+      payload = { error: text };
+    }
+    if (!response.ok || payload?.ok === false) {
+      throw new Error(payload?.error || `HTTP ${response.status} from ${url}`);
+    }
+    return payload;
+  } catch (error) {
+    if (error?.name === "AbortError") {
+      throw new Error(`HTTP request timed out after ${timeoutMs}ms: ${url}`);
+    }
+    throw error;
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
 async function discoverEndpoint(explicit) {
   if (explicit) return explicit;
   for (const file of activePortFiles()) {
@@ -152,6 +192,61 @@ async function discoverEndpoint(explicit) {
     }
   }
   throw new Error("Chrome remote debugging endpoint not found. Open chrome://inspect/#remote-debugging and enable remote debugging.");
+}
+
+class ProxyCdpClient {
+  constructor(proxyUrl) {
+    this.proxyUrl = normalizeProxyUrl(proxyUrl);
+    this.sessions = new Map();
+  }
+
+  async connect(timeoutMs = 10000) {
+    if (!this.proxyUrl) throw new Error("CDP proxy URL is empty");
+    await httpJson(`${this.proxyUrl}/health`, { timeoutMs });
+  }
+
+  async send(method, params = {}, sessionId = null, timeoutMs = 30000) {
+    if (method === "Target.createTarget") {
+      const url = params.url;
+      if (!url) throw new Error("Target.createTarget through CDP proxy requires params.url");
+      const created = await httpJson(`${this.proxyUrl}/new?url=${encodeURIComponent(url)}`, { timeoutMs });
+      const targetId = created.targetId || created.id;
+      if (!targetId) throw new Error(`CDP proxy did not return targetId: ${JSON.stringify(created)}`);
+      return { targetId };
+    }
+    if (method === "Target.attachToTarget") {
+      const targetId = params.targetId;
+      if (!targetId) throw new Error("Target.attachToTarget through CDP proxy requires params.targetId");
+      this.sessions.set(targetId, targetId);
+      return { sessionId: targetId };
+    }
+    if (method === "Runtime.enable") {
+      return {};
+    }
+    if (method === "Runtime.evaluate") {
+      const targetId = this.sessions.get(sessionId) || sessionId;
+      if (!targetId) throw new Error("Runtime.evaluate through CDP proxy requires a target session");
+      const payload = await httpJson(`${this.proxyUrl}/eval?target=${encodeURIComponent(targetId)}`, {
+        method: "POST",
+        headers: { "content-type": "text/plain; charset=utf-8" },
+        body: params.expression || "",
+        timeoutMs,
+      });
+      return { result: { value: payload.value } };
+    }
+    if (method === "Target.closeTarget") {
+      const targetId = params.targetId;
+      if (!targetId) return { success: false };
+      const closed = await httpJson(`${this.proxyUrl}/close?target=${encodeURIComponent(targetId)}`, { timeoutMs });
+      this.sessions.delete(targetId);
+      return closed;
+    }
+    throw new Error(`CDP proxy does not support method: ${method}`);
+  }
+
+  close() {
+    // The proxy owns the browser websocket and tab lifecycle is handled via Target.closeTarget.
+  }
 }
 
 class CdpClient {
@@ -219,6 +314,25 @@ class CdpClient {
       // Ignore close errors.
     }
   }
+}
+
+async function createCdpClient(args) {
+  const proxyUrl = normalizeProxyUrl(args.cdpProxyUrl);
+  if (proxyUrl && !args.cdpEndpoint) {
+    try {
+      const proxy = new ProxyCdpClient(proxyUrl);
+      await proxy.connect();
+      console.error(`[bilibili-comments] connecting Chrome CDP proxy: ${proxyUrl}`);
+      return proxy;
+    } catch (error) {
+      console.error(`[bilibili-comments] CDP proxy unavailable at ${proxyUrl}: ${error.message}; falling back to direct websocket`);
+    }
+  }
+  const endpoint = await discoverEndpoint(args.cdpEndpoint);
+  console.error(`[bilibili-comments] connecting Chrome CDP: ${endpoint}`);
+  const cdp = new CdpClient(endpoint);
+  await cdp.connect();
+  return cdp;
 }
 
 async function evalInPage(cdp, sessionId, fn, args = [], timeoutMs = 30000) {
@@ -507,10 +621,7 @@ async function main() {
     throw new Error("--max-root must be a positive number");
   }
 
-  const endpoint = await discoverEndpoint(args.cdpEndpoint);
-  console.error(`[bilibili-comments] connecting Chrome CDP: ${endpoint}`);
-  const cdp = new CdpClient(endpoint);
-  await cdp.connect();
+  const cdp = await createCdpClient(args);
 
   try {
     if (args.videosFile) {
