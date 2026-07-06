@@ -27,6 +27,10 @@
     "video_comments": {
       "name": "Video Comments",
       "table_id": "YOUR_TABLE_ID"
+    },
+    "favorites": {
+      "name": "收藏",
+      "table_id": "YOUR_TABLE_ID"
     }
   }
 }

@@ -1,0 +1,4 @@
+interface:
+  display_name: "Xiaohongshu Favorite Links"
+  short_description: "Extract Xiaohongshu favorite note URLs."
+  default_prompt: "Extract Xiaohongshu favorite note links from a favorites page and write a manifest."

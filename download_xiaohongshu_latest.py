@@ -11,6 +11,7 @@ from datetime import datetime
 from pathlib import Path
 
 import download_bili_following_latest as bili
+import platform_schema as ps
 
 
 ROOT = Path(__file__).resolve().parent
@@ -144,30 +145,31 @@ def load_feishu_creators(args):
     config = bili.load_config()
     table_id = config["tables"]["creators"]["table_id"]
     available = bili.field_names(config, table_id)
-    required = ["博主名称", "小红书主页链接", "小红书用户ID", "小红书持续跟踪"]
+    required = ["博主名称", "平台", "主页链接", "是否持续跟踪"]
     missing = [field for field in required if field not in available]
     if missing:
         raise RuntimeError(
-            "Feishu creator table is missing Xiaohongshu fields: "
+            "Feishu creator table is missing unified creator fields: "
             + ", ".join(missing)
-            + ". Run add_creator_to_feishu.py for a Xiaohongshu URL first, or add fields through the creator schema helper."
+            + ". Add the unified fields in Feishu or restore from the latest legacy-field-delete backup manifest."
         )
     desired = [
         "博主名称",
+        "平台用户ID",
         "主页链接",
-        "小红书主页链接",
-        "小红书用户ID",
-        "小红书持续跟踪",
+        "是否持续跟踪",
         "平台",
     ]
     rows = bili.list_records(config, table_id, [field for field in desired if field in available])
     used = set()
     creators = []
     for row in rows:
-        if row.get("小红书持续跟踪") is not True:
+        if not ps.has_platform(row.get("平台"), ps.PLATFORM_XIAOHONGSHU):
             continue
-        user_id = str(row.get("小红书用户ID") or "").strip()
-        homepage = extract_plain_url(row.get("小红书主页链接")) or extract_plain_url(row.get("主页链接"))
+        if not ps.creator_tracking_enabled(row, ps.PLATFORM_XIAOHONGSHU):
+            continue
+        user_id = ps.creator_platform_id(row, ps.PLATFORM_XIAOHONGSHU)
+        homepage = extract_plain_url(ps.creator_home_url(row, ps.PLATFORM_XIAOHONGSHU))
         if not user_id and homepage:
             user_id = extract_xhs_user_id(homepage)
         if not homepage and user_id:
@@ -393,6 +395,142 @@ def build_entry(creator, skill_result, index, *, dry_run, skipped_existing=False
     return entry
 
 
+def load_json_file(path):
+    return json.loads(Path(path).read_text(encoding="utf-8"))
+
+
+def compact_match_key(value):
+    return re.sub(r"\s+", "", str(value or "").strip()).lower()
+
+
+def creator_match_keys(creator):
+    keys = {
+        compact_match_key(creator.get("key")),
+        compact_match_key(creator.get("name")),
+        compact_match_key(creator.get("user_id")),
+        compact_match_key(creator.get("record_id")),
+        compact_match_key(creator.get("url")),
+        compact_match_key(creator.get("homepage_url")),
+        compact_match_key(creator.get("小红书主页链接")),
+        compact_match_key(creator.get("主页链接")),
+    }
+    return {key for key in keys if key}
+
+
+def process_external_browser_manifest(path, creators, existing_note_ids, args, *, max_videos=None):
+    payload = load_json_file(path)
+    entries = payload.get("parsed") or payload.get("creators") or payload.get("results") or []
+    if not isinstance(entries, list):
+        raise RuntimeError("--external-browser-manifest must contain a parsed/creators/results list")
+
+    by_key = {}
+    for creator in creators:
+        for key in creator_match_keys(creator):
+            by_key[key] = creator
+
+    results = {
+        "successes": [],
+        "would_download": [],
+        "skipped_existing": [],
+        "failures": [],
+    }
+
+    for failure in payload.get("failures") or []:
+        results["failures"].append({
+            "creator": failure.get("creator") or {},
+            "index": failure.get("index") or None,
+            "error": redact_secrets(str(failure.get("error") or failure))[-3000:],
+            "time": failure.get("time") or now_str(),
+            "source": "external_browser_manifest",
+        })
+
+    written_or_planned = 0
+    for entry in entries:
+        if max_videos is not None and written_or_planned >= max_videos:
+            break
+        if not isinstance(entry, dict):
+            continue
+        creator_payload = entry.get("creator") or entry.get("creator_config") or entry
+        candidate_keys = creator_match_keys(creator_payload)
+        creator = next((by_key[key] for key in candidate_keys if key in by_key), None)
+        if not creator:
+            results["failures"].append({
+                "creator": creator_payload,
+                "index": None,
+                "error": "external browser manifest creator did not match loaded Xiaohongshu creators",
+                "time": now_str(),
+                "source": "external_browser_manifest",
+            })
+            continue
+        selected_items = entry.get("selected") or entry.get("videos") or entry.get("notes") or []
+        if isinstance(selected_items, dict):
+            selected_items = [selected_items]
+        for index, selected in enumerate(selected_items[: args.videos_per_creator], start=1):
+            if max_videos is not None and written_or_planned >= max_videos:
+                break
+            try:
+                note_id = str(selected.get("note_id") or "").strip()
+                note_dir_value = selected.get("note_dir") or ""
+                note_dir = Path(note_dir_value) if note_dir_value else None
+                snapshot_file = selected.get("snapshot_file")
+                if not snapshot_file and note_dir:
+                    snapshot_file = str(note_dir / "note-snapshot.json")
+                if not snapshot_file:
+                    raise RuntimeError("external browser selected note has no snapshot_file")
+                if not note_id and snapshot_file:
+                    snapshot = load_snapshot(snapshot_file)
+                    note_id = str(snapshot.get("note_id") or "").strip()
+                if not note_id:
+                    raise RuntimeError("external browser selected note has no note_id")
+                if args.skip_existing_feishu and note_id in existing_note_ids:
+                    skill_result = {
+                        "summary": {
+                            "note_id": note_id,
+                            "title": selected.get("title") or "",
+                            "note_dir": str(note_dir or Path(snapshot_file).parent),
+                            "snapshot_file": str(snapshot_file),
+                        }
+                    }
+                    skipped = build_entry(creator, skill_result, index, dry_run=True, skipped_existing=True)
+                    skipped["reason"] = "already_in_feishu"
+                    skipped["source"] = "external_browser_manifest"
+                    results["skipped_existing"].append(skipped)
+                    print(f"[skip external] {creator['key']} {note_id} already in Feishu")
+                    continue
+                skill_result = {
+                        "summary": {
+                            "note_id": note_id,
+                            "title": selected.get("title") or "",
+                            "note_dir": str(note_dir or Path(snapshot_file).parent),
+                            "snapshot_file": str(snapshot_file),
+                        }
+                    }
+                item = build_entry(creator, skill_result, index, dry_run=args.dry_run)
+                item["source"] = "external_browser_manifest"
+                item["selection_reason"] = selected.get("selection_reason") or item.get("selection_strategy")
+                if args.dry_run:
+                    results["would_download"].append(item)
+                    written_or_planned += 1
+                    print(f"[dry-run external] {creator['key']} {note_id} {item.get('note_url')}")
+                else:
+                    if not item.get("video_path") or not Path(item["video_path"]).exists():
+                        raise RuntimeError(f"external browser manifest has no local video file for note {note_id}")
+                    results["successes"].append(item)
+                    existing_note_ids.add(item["note_id"])
+                    written_or_planned += 1
+                    print(f"[done external] {creator['key']} {item['note_id']} -> {item['video_path']}")
+            except Exception as exc:
+                results["failures"].append({
+                    "creator": creator,
+                    "index": index,
+                    "error": redact_secrets(str(exc))[-3000:],
+                    "time": now_str(),
+                    "source": "external_browser_manifest",
+                })
+                print(f"[failed external] {creator['key']} index={index}: {exc}")
+    return results
+
+
 def process_creator(creator, existing_note_ids, args, *, max_videos=None):
     creator_output_root = Path(args.out_root)
     if not creator_output_root.is_absolute():
@@ -463,6 +601,14 @@ def parse_args():
     parser.add_argument("--limit", type=int, default=20, help="Profile note count inspected by the skill.")
     parser.add_argument("--profile-order", action="store_true", help="Use raw profile order instead of note-id timestamp sorting.")
     parser.add_argument("--skill-timeout", type=int, default=600)
+    parser.add_argument(
+        "--external-browser-manifest",
+        help="Legacy/debug JSON produced by the old Chrome plugin Xiaohongshu video helper. The default daily path uses the active merged home-video skill.",
+    )
+    parser.add_argument(
+        "--export-creators",
+        help="Write the loaded Xiaohongshu tracked creators to JSON and exit. Kept for legacy/debug helper flows.",
+    )
     parser.add_argument("--manifest-output", help="Manifest path. Defaults to downloads/manifests/<ts>-xiaohongshu-latest-download.json.")
     return parser.parse_args()
 
@@ -479,6 +625,20 @@ def main():
 
     started_at = now_str()
     creators = load_creators(args)
+    if args.export_creators:
+        export_path = Path(args.export_creators)
+        if not export_path.is_absolute():
+            export_path = ROOT / export_path
+        payload = {
+            "platform": "xiaohongshu",
+            "generated_at": started_at,
+            "source": "feishu" if args.from_feishu else "args",
+            "creators": creators,
+            "summary": {"creators": len(creators)},
+        }
+        write_json(export_path, payload)
+        print(json.dumps({"creators_manifest": str(export_path), "summary": payload["summary"]}, ensure_ascii=False, indent=2))
+        return
     existing_note_ids = load_existing_feishu_note_ids(args)
     manifest = {
         "platform": "xiaohongshu",
@@ -488,8 +648,9 @@ def main():
         "skill": {
             "name": "xiaohongshu-home-video-download",
             "script": str(HOME_VIDEO_SKILL_SCRIPT),
-            "mode": "skip-download" if args.dry_run else "download",
+            "mode": "external-browser-manifest" if args.external_browser_manifest else ("skip-download" if args.dry_run else "download"),
         },
+        "external_browser_manifest": str(Path(args.external_browser_manifest).resolve()) if args.external_browser_manifest else None,
         "creators": creators,
         "successes": [],
         "would_download": [],
@@ -497,16 +658,21 @@ def main():
         "failures": [],
     }
 
-    for creator in creators:
-        if args.max_total_videos is None:
-            remaining = None
-        else:
-            remaining = args.max_total_videos - len(manifest["successes"]) - len(manifest["would_download"])
-            if remaining <= 0:
-                break
-        result = process_creator(creator, existing_note_ids, args, max_videos=remaining)
+    if args.external_browser_manifest:
+        result = process_external_browser_manifest(args.external_browser_manifest, creators, existing_note_ids, args, max_videos=args.max_total_videos)
         for key in ["successes", "would_download", "skipped_existing", "failures"]:
             manifest[key].extend(result[key])
+    else:
+        for creator in creators:
+            if args.max_total_videos is None:
+                remaining = None
+            else:
+                remaining = args.max_total_videos - len(manifest["successes"]) - len(manifest["would_download"])
+                if remaining <= 0:
+                    break
+            result = process_creator(creator, existing_note_ids, args, max_videos=remaining)
+            for key in ["successes", "would_download", "skipped_existing", "failures"]:
+                manifest[key].extend(result[key])
 
     manifest["ended_at"] = now_str()
     manifest["summary"] = {

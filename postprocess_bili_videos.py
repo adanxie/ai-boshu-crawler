@@ -10,6 +10,7 @@ from datetime import datetime
 from pathlib import Path
 
 import download_bili_following_latest as base
+import platform_schema as ps
 
 
 ROOT = Path(__file__).resolve().parent
@@ -367,7 +368,8 @@ def split_sentences(text):
 
 
 def summarize_local(row, cleaned_text, description_text, metrics):
-    title = row.get("视频标题") or row.get("BVID") or ""
+    platform_video_id = ps.video_platform_id(row)
+    title = row.get("视频标题") or platform_video_id or ""
     sentences = split_sentences(cleaned_text)
     keywords = [
         "AI",
@@ -403,7 +405,7 @@ def summarize_local(row, cleaned_text, description_text, metrics):
     md = [
         f"# {title}",
         "",
-        f"- BVID: {row.get('BVID') or ''}",
+        f"- 平台视频ID: {platform_video_id}",
         f"- 视频链接: {row.get('视频链接') or ''}",
         f"- 本文件性质: 本地自动抽取参考，不是最终内容摘要或关键要点",
     ]
@@ -521,10 +523,10 @@ def create_task_log_with_retry(config, started_at, ended_at, success_count, fail
 
 
 def process_video(config, row, args):
-    bvid = str(row.get("BVID") or "").strip()
+    bvid = ps.video_platform_id(row)
     record_id = row["_record_id"]
     if not bvid:
-        return {"status": "skipped", "reason": "missing_bvid", "record_id": record_id}
+        return {"status": "skipped", "reason": "missing_platform_video_id", "record_id": record_id}
     bvid_dir = bvid_dir_from_row(row)
     post_dir = bvid_dir / POSTPROCESS_DIRNAME if bvid_dir else None
     if bvid_dir and not args.ignore_source_subtitles and not args.audio_only:
@@ -590,7 +592,7 @@ def process_video(config, row, args):
         return {"status": "skipped_long", "bvid": bvid, "duration": duration}
 
     if not bvid_dir:
-        raise RuntimeError("cannot locate local BVID directory")
+        raise RuntimeError("cannot locate local Bilibili video directory")
     audio_dir = post_dir / "audio"
     asr_dir = post_dir / "asr"
     media_parts = find_media_parts(row)
@@ -699,9 +701,12 @@ def process_video(config, row, args):
 
 
 def should_process(row, args):
-    if getattr(args, "bvid_filter", None) and str(row.get("BVID") or "").strip() not in args.bvid_filter:
+    platform_video_id = ps.video_platform_id(row)
+    if not ps.has_platform(row.get("平台"), ps.PLATFORM_BILI):
         return False
-    if args.bvid and str(row.get("BVID") or "").strip() != args.bvid:
+    if getattr(args, "bvid_filter", None) and platform_video_id not in args.bvid_filter:
+        return False
+    if args.bvid and platform_video_id != args.bvid:
         return False
     if args.record_id and row.get("_record_id") != args.record_id:
         return False
@@ -732,8 +737,8 @@ def main():
     parser.add_argument("--max-videos", type=int)
     parser.add_argument("--bvid")
     parser.add_argument("--record-id")
-    parser.add_argument("--download-manifest", help="Only process BVIDs in this bili-latest-download manifest.")
-    parser.add_argument("--latest-download-manifest", action="store_true", help="Only process BVIDs in the latest bili-latest-download manifest.")
+    parser.add_argument("--download-manifest", help="Only process Bilibili platform video IDs in this bili-latest-download manifest.")
+    parser.add_argument("--latest-download-manifest", action="store_true", help="Only process Bilibili platform video IDs in the latest bili-latest-download manifest.")
     parser.add_argument("--max-duration-seconds", type=int, default=60 * 60)
     parser.add_argument("--min-transcript-chars", type=int, default=30)
     parser.add_argument("--include-long", action="store_true")
@@ -775,7 +780,8 @@ def main():
         config["tables"]["videos"]["table_id"],
         [
             "视频标题",
-            "BVID",
+            "平台",
+            "平台视频ID",
             "视频链接",
             "视频文件路径",
             "元数据文件路径",
@@ -795,7 +801,7 @@ def main():
             continue
         if args.max_videos is not None and processed >= args.max_videos:
             break
-        bvid = row.get("BVID")
+        bvid = ps.video_platform_id(row)
         print(f"[postprocess] {bvid} {row.get('视频标题') or ''}")
         try:
             result = process_video(config, row, args)

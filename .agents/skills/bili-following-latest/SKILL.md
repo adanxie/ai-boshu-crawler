@@ -15,7 +15,7 @@ The reusable implementation is the project script:
 python .\download_bili_following_latest.py
 ```
 
-It reads `feishu-base-config.json`, loads creators from the Feishu `博主` table where `是否持续跟踪=true`, lists each creator's latest videos, downloads missing BVIDs to `downloads/videos/<MID>/<BVID>/`, writes new rows to the Feishu `视频` table, and writes one row to `爬取任务日志`.
+It reads `feishu-base-config.json`, loads creators from the Feishu `博主` table where `平台=B站` and `是否持续跟踪=true`, lists each creator's latest videos, downloads missing BVIDs to `downloads/videos/<MID>/<BVID>/`, writes new rows to the Feishu `视频` table with `平台视频ID=<BVID>`, and writes one row to `爬取任务日志`.
 
 For each new downloaded video, the script also writes first-stage enrichment artifacts:
 
@@ -118,7 +118,7 @@ Successful videos should have:
 
 - media under `downloads/videos/<MID>/<BVID>/`
 - compatible metadata file `downloads/videos/<MID>/<BVID>/<BVID>.info.json`
-- Feishu `视频` row with `BVID`, `关联博主`, `视频文件路径`, `元数据文件路径`, `视频下载状态=已下载`
+- Feishu `视频` row with `平台=B站`, `平台视频ID=<BVID>`, `关联博主`, `视频文件路径`, `元数据文件路径`, `视频下载状态=已下载`
 - Feishu `视频` row enriched with `视频文案路径`, `封面文件路径`, `评论文件路径`, `评论抓取状态`, and `已抓评论数`
 - linked Feishu `视频数据快照` row with 播放量、点赞量、投币数、收藏数、分享数、评论数、弹幕数
 - manifest under `downloads/manifests/`
@@ -136,9 +136,9 @@ m = max(pathlib.Path('downloads/manifests').glob('*-bili-latest-download.json'),
 man = json.loads(m.read_text(encoding='utf-8'))
 missing = [s for s in man['successes'] if not pathlib.Path(s['video_path']).exists() or not pathlib.Path(s['info_path']).exists()]
 cfg = d.load_config()
-rows = d.list_records(cfg, cfg['tables']['videos']['table_id'], ['BVID'])
-counts = collections.Counter(str(r.get('BVID') or '').strip() for r in rows if r.get('BVID'))
-print(json.dumps({'manifest': str(m), 'summary': man['summary'], 'missing_local_success_files': len(missing), 'duplicate_bvids': {k:v for k,v in counts.items() if v > 1}}, ensure_ascii=False, indent=2))
+rows = d.list_records(cfg, cfg['tables']['videos']['table_id'], ['平台','平台视频ID'])
+counts = collections.Counter(str(r.get('平台视频ID') or '').strip() for r in rows if 'B站' in str(r.get('平台') or '') and r.get('平台视频ID'))
+print(json.dumps({'manifest': str(m), 'summary': man['summary'], 'missing_local_success_files': len(missing), 'duplicate_bili_platform_video_ids': {k:v for k,v in counts.items() if v > 1}}, ensure_ascii=False, indent=2))
 '@ | python -
 ```
 

@@ -1,0 +1,4 @@
+interface:
+  display_name: "Douyin Favorite Links"
+  short_description: "Extract Douyin favorite video URLs."
+  default_prompt: "Extract Douyin favorite video links from a provided page and write a manifest."

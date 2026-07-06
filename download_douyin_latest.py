@@ -14,6 +14,8 @@ from datetime import datetime
 from pathlib import Path
 from urllib.parse import urlparse
 
+import platform_schema as ps
+
 
 ROOT = Path(__file__).resolve().parent
 DEFAULT_CREATORS_PATH = ROOT / "douyin-creators.json"
@@ -105,6 +107,10 @@ def write_json(path, payload):
 def write_text(path, text):
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(text or "", encoding="utf-8")
+
+
+def load_json(path):
+    return json.loads(Path(path).read_text(encoding="utf-8"))
 
 
 def safe_name(value, max_len=80):
@@ -484,35 +490,35 @@ def load_feishu_creators(args):
     config = bili.load_config()
     table_id = config["tables"]["creators"]["table_id"]
     available = bili.field_names(config, table_id)
-    required = ["博主名称", "抖音主页链接", "抖音SecUID", "抖音持续跟踪"]
+    required = ["博主名称", "平台", "主页链接", "是否持续跟踪"]
     missing = [field for field in required if field not in available]
     if missing:
         raise RuntimeError(
-            "Feishu creator table is missing Douyin fields: "
+            "Feishu creator table is missing unified creator fields: "
             + ", ".join(missing)
-            + ". Run sync_douyin_to_feishu.py once to create the fields, or add them in Feishu."
+            + ". Add the unified fields in Feishu or restore from the latest legacy-field-delete backup manifest."
         )
     fields = [
         "博主名称",
-        "B站MID",
+        "平台用户ID",
         "主页链接",
-        "抖音主页链接",
-        "抖音SecUID",
-        "抖音持续跟踪",
+        "是否持续跟踪",
         "平台",
     ]
     rows = bili.list_records(config, table_id, [field for field in fields if field in available])
     used = set()
     creators = []
     for row in rows:
-        if row.get("抖音持续跟踪") is not True:
+        if not ps.has_platform(row.get("平台"), ps.PLATFORM_DOUYIN):
             continue
-        if args.skip_bili_linked_creators and str(row.get("B站MID") or "").strip():
-            print(f"Skip Douyin creator with Bili MID: {row.get('博主名称') or row['_record_id']}")
+        if not ps.creator_tracking_enabled(row, ps.PLATFORM_DOUYIN):
+            continue
+        if args.skip_bili_linked_creators and ps.has_platform(row.get("平台"), ps.PLATFORM_BILI):
+            print(f"Skip multi-platform creator row: {row.get('博主名称') or row['_record_id']}")
             continue
         name = str(row.get("博主名称") or "").strip() or "抖音博主"
-        url = douyin_user_url(row.get("抖音主页链接")) or douyin_user_url(row.get("主页链接"))
-        sec_uid = str(row.get("抖音SecUID") or "").strip()
+        url = douyin_user_url(ps.creator_home_url(row, ps.PLATFORM_DOUYIN))
+        sec_uid = ps.creator_platform_id(row, ps.PLATFORM_DOUYIN)
         if not url and sec_uid:
             url = f"https://www.douyin.com/user/{sec_uid}"
         if not url:
@@ -554,10 +560,7 @@ def load_existing_feishu_aweme_ids(args):
     ids = set()
     for row in rows:
         platform = row.get("平台")
-        if isinstance(platform, list):
-            is_douyin = "抖音" in platform
-        else:
-            is_douyin = str(platform or "") == "抖音"
+        is_douyin = ps.has_platform(platform, ps.PLATFORM_DOUYIN)
         platform_id = str(row.get("平台视频ID") or "").strip()
         if is_douyin and platform_id:
             ids.add(platform_id)
@@ -570,6 +573,127 @@ def load_existing_feishu_aweme_ids(args):
 def extract_aweme_id(url):
     match = re.search(r"/video/(\d+)", url or "")
     return match.group(1) if match else ""
+
+
+def compact_match_key(value):
+    return re.sub(r"\s+", "", str(value or "").strip()).lower()
+
+
+def creator_match_keys(creator):
+    keys = {
+        compact_match_key(creator.get("key")),
+        compact_match_key(creator.get("record_id")),
+        compact_match_key(creator.get("sec_uid")),
+        compact_match_key(creator.get("url")),
+    }
+    user_id = extract_sec_uid(creator.get("url"))
+    if user_id:
+        keys.add(compact_match_key(user_id))
+    return {key for key in keys if key}
+
+
+def normalize_external_stream_info(item):
+    stream = item.get("stream_info") or item.get("download_stream") or {}
+    if not isinstance(stream, dict):
+        stream = {}
+    video_url = (
+        stream.get("video_url")
+        or stream.get("url")
+        or item.get("media_url")
+        or item.get("cdn_url")
+        or item.get("current_src")
+        or item.get("video_current_src")
+    )
+    audio_url = stream.get("audio_url") or item.get("audio_url")
+    if not video_url:
+        return {}
+    mode = stream.get("mode") or ("currentSrc" if not audio_url else "performance")
+    normalized = dict(stream)
+    normalized.update(
+        {
+            "mode": mode,
+            "video_url": video_url,
+            "audio_url": audio_url,
+            "media_resources": stream.get("media_resources") or item.get("media_resources") or [],
+            "page_metadata": stream.get("page_metadata") or item.get("page_metadata") or {},
+            "source": stream.get("source") or item.get("source") or "external_browser_manifest",
+        }
+    )
+    return normalized
+
+
+def normalize_external_selected(item):
+    if not isinstance(item, dict):
+        raise RuntimeError("external browser selected item must be an object")
+    video_url = str(item.get("video_url") or item.get("url") or "").strip()
+    aweme_id = str(item.get("aweme_id") or item.get("platform_video_id") or extract_aweme_id(video_url) or "").strip()
+    if not aweme_id:
+        raise RuntimeError(f"external browser item has no aweme_id or /video/ URL: {json.dumps(item, ensure_ascii=False)[:500]}")
+    if not video_url:
+        video_url = f"https://www.douyin.com/video/{aweme_id}"
+    normalized = {
+        "rank": item.get("rank"),
+        "aweme_id": aweme_id,
+        "video_url": video_url,
+        "title": clean_card_title(item.get("title") or item.get("raw_text") or ""),
+        "raw_text": item.get("raw_text") or item.get("text") or "",
+        "cover_url": item.get("cover_url") or item.get("cover") or "",
+        "is_pinned": bool(item.get("is_pinned")),
+        "source": item.get("source") or "external_browser_manifest",
+        "selection_reason": item.get("selection_reason") or "external_browser_manifest",
+    }
+    page_metadata = item.get("page_metadata") or item.get("metadata") or {}
+    if isinstance(page_metadata, dict) and page_metadata:
+        normalized["page_metadata"] = page_metadata
+    stream_info = normalize_external_stream_info(item)
+    if stream_info:
+        normalized["stream_info"] = stream_info
+    return normalized
+
+
+def load_external_browser_manifest(path, creators, limit):
+    if not path:
+        return None
+    payload = load_json(path)
+    entries = payload.get("parsed") or payload.get("creators") or payload.get("results") or []
+    flat_videos = payload.get("videos")
+    if flat_videos and not entries:
+        entries = [{"creator": video.get("creator") or {}, "selected": [video]} for video in flat_videos]
+    if not isinstance(entries, list):
+        raise RuntimeError("--external-browser-manifest must contain a parsed/creators/results list")
+
+    by_key = {}
+    for creator in creators:
+        for key in creator_match_keys(creator):
+            by_key[key] = creator
+
+    resolved = {}
+    unmatched = []
+    for entry in entries:
+        if not isinstance(entry, dict):
+            continue
+        creator_payload = entry.get("creator") or entry.get("creator_config") or entry
+        candidate_keys = creator_match_keys(creator_payload)
+        creator = next((by_key[key] for key in candidate_keys if key in by_key), None)
+        if not creator:
+            unmatched.append(creator_payload.get("key") or creator_payload.get("record_id") or creator_payload.get("url") or "<unknown>")
+            continue
+        selected_items = entry.get("selected") or entry.get("videos") or []
+        if isinstance(selected_items, dict):
+            selected_items = [selected_items]
+        selected = [normalize_external_selected(item) for item in selected_items[:limit]]
+        candidates = entry.get("candidates") or selected
+        resolved[creator["key"]] = {
+            "creator": creator,
+            "page_url": entry.get("page_url") or creator.get("url"),
+            "page_title": entry.get("page_title") or "",
+            "candidates": candidates,
+            "selected": selected,
+            "source": payload.get("source") or payload.get("browser_backend") or "external_browser_manifest",
+        }
+    if unmatched:
+        print(f"[external-browser] ignored unmatched creators: {', '.join(map(str, unmatched[:5]))}")
+    return resolved
 
 
 def clean_card_title(text):
@@ -956,14 +1080,17 @@ def find_downloaded_video(video_dir):
     return max(candidates, key=lambda path: path.stat().st_size)
 
 
-def download_video(video_url, video_dir):
+def download_video(video_url, video_dir, stream_info=None):
     video_dir.mkdir(parents=True, exist_ok=True)
-    stream_info = extract_video_streams(video_url)
+    stream_info = stream_info or extract_video_streams(video_url)
+    if not stream_info.get("video_url"):
+        raise RuntimeError("stream_info is missing video_url")
     log_text = json.dumps(
         {
             "mode": stream_info["mode"],
             "page_url": stream_info.get("page_metadata", {}).get("page_url"),
             "media_resource_count": len(stream_info.get("media_resources") or []),
+            "stream_source": stream_info.get("source") or "internal_cdp",
         },
         ensure_ascii=False,
     )
@@ -1157,13 +1284,16 @@ def process_selected_video(creator, selected, out_root, args):
     video_dir = out_root / creator["key"] / aweme_id
     video_dir.mkdir(parents=True, exist_ok=True)
     started_at = now_str()
-    page_meta = fetch_video_metadata(selected["video_url"])
+    stream_info_override = selected.get("stream_info") or None
+    page_meta = selected.get("page_metadata") or (stream_info_override or {}).get("page_metadata") or {}
+    if not page_meta:
+        page_meta = fetch_video_metadata(selected["video_url"])
     if page_meta.get("title") and not selected.get("title"):
         selected["title"] = clean_card_title(page_meta["title"])
     if page_meta.get("cover_url") and not selected.get("cover_url"):
         selected["cover_url"] = page_meta["cover_url"]
 
-    video_path, download_log, stream_info = download_video(selected["video_url"], video_dir)
+    video_path, download_log, stream_info = download_video(selected["video_url"], video_dir, stream_info_override)
     if stream_info.get("page_metadata"):
         page_meta = {**stream_info["page_metadata"], **{k: v for k, v in page_meta.items() if v}}
     cover_path = video_dir / "cover.jpg"
@@ -1233,7 +1363,7 @@ def parse_args():
     parser.add_argument(
         "--skip-bili-linked-creators",
         action="store_true",
-        help="With --from-feishu, skip Douyin rows that also have B站MID.",
+        help="Deprecated compatibility option. With one-platform creator rows this normally has no effect.",
     )
     parser.add_argument("--videos-per-creator", type=int, default=1)
     parser.add_argument("--out-root", default=str(DEFAULT_OUT_ROOT))
@@ -1256,6 +1386,13 @@ def parse_args():
     parser.add_argument("--bridge-url", default=CDP_BRIDGE_URL, help="Persistent local Douyin CDP bridge URL.")
     parser.add_argument("--cdp-host", default="127.0.0.1", help="Legacy option kept for compatibility; bridge mode ignores it.")
     parser.add_argument("--cdp-port", type=int, default=9333, help="Legacy option kept for compatibility; bridge mode ignores it.")
+    parser.add_argument(
+        "--external-browser-manifest",
+        help=(
+            "Optional JSON produced by an external browser backend such as the Codex Chrome plugin. "
+            "When a creator match is present, skip internal CDP page parsing and use its selected videos/media URLs."
+        ),
+    )
     return parser.parse_args()
 
 
@@ -1271,6 +1408,7 @@ def main():
 
     creators = load_creators(args)
     existing_aweme_ids = load_existing_feishu_aweme_ids(args)
+    external_browser_results = load_external_browser_manifest(args.external_browser_manifest, creators, args.videos_per_creator)
     out_root = Path(args.out_root)
     if not out_root.is_absolute():
         out_root = ROOT / out_root
@@ -1283,6 +1421,7 @@ def main():
         "dry_run": args.dry_run,
         "transcribe": args.transcribe,
         "out_root": str(out_root),
+        "external_browser_manifest": str(Path(args.external_browser_manifest).resolve()) if args.external_browser_manifest else None,
         "creators": creators,
         "successes": [],
         "would_download": [],
@@ -1294,7 +1433,11 @@ def main():
 
     for creator in creators:
         try:
-            parsed = fetch_latest_cards(creator, args.videos_per_creator)
+            parsed = (external_browser_results or {}).get(creator["key"])
+            if parsed:
+                print(f"[parse] {creator['key']} using external browser manifest")
+            else:
+                parsed = fetch_latest_cards(creator, args.videos_per_creator)
             manifest["parsed"].append(parsed)
             selected = parsed.get("selected") or []
             print(f"[parse] {creator['key']} candidates={len(parsed.get('candidates') or [])} selected={len(selected)}")

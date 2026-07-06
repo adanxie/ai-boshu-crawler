@@ -1,0 +1,4 @@
+interface:
+  display_name: "Douyin Chrome Manifest"
+  short_description: "Generate Douyin manifests with Chrome"
+  default_prompt: "Use $douyin-chrome-browser-manifest to extract Douyin creator/video data with Chrome and write an external browser manifest."

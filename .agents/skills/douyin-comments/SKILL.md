@@ -21,6 +21,26 @@ Use this skill to fetch Douyin video comments into local JSON/JSONL files. A log
 5. Use conservative request pacing. Do not run tight loops against Douyin comment endpoints.
 6. Report the JSONL path, JSON bundle path, manifest path, comment count, API pagination state, and any login/anti-bot/reply-fetch limitations.
 
+## Chrome Plugin Producer
+
+When the user explicitly chooses the Codex Chrome plugin instead of the shared `web-access` CDP proxy, use:
+
+```js
+var { collectDouyinCommentsWithChrome } = await import("file:///E:/projects/codexProjects/AI%E5%8D%9A%E4%B8%BB%E7%88%AC%E5%8F%96/.agents/skills/douyin-comments/scripts/douyin_chrome_comments_helper.mjs");
+var tab = await browser.tabs.new();
+var result = await collectDouyinCommentsWithChrome({
+  tab,
+  videos: ["https://www.douyin.com/video/<aweme_id>"],
+  outputDir: "E:/projects/codexProjects/AI博主爬取/downloads/douyin-comments-chrome",
+  maxPages: 1,
+  pageSize: 20,
+  includeReplies: false
+});
+await browser.tabs.finalize({ keep: [] });
+```
+
+The helper opens the real Douyin page in Chrome, calls `/comment/list/` from the page context with `credentials: "include"` and page-provided `frontierSign` when available, then writes local `comments-all.jsonl`, `comments-all.json`, and `metadata.json`. It does not write Feishu and it should report login/security/anti-bot failures instead of falling back to public samples.
+
 ## Quick Start
 
 Check that `9222` is a logged-in Douyin browser before fetching:

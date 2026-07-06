@@ -6,6 +6,7 @@ from datetime import datetime
 from pathlib import Path
 
 import download_bili_following_latest as bili
+import platform_schema as ps
 
 
 ROOT = Path(__file__).resolve().parent
@@ -16,34 +17,16 @@ PLATFORM_LABEL = "小红书"
 
 
 CREATOR_FIELDS = {
-    "平台": {
-        "type": "select",
-        "name": "平台",
-        "multiple": True,
-        "options": [
-            {"name": "B站", "hue": "Blue", "lightness": "Lighter"},
-            {"name": "抖音", "hue": "Orange", "lightness": "Lighter"},
-            {"name": PLATFORM_LABEL, "hue": "Carmine", "lightness": "Lighter"},
-        ],
-    },
-    "小红书用户ID": {"type": "text", "name": "小红书用户ID"},
-    "小红书主页链接": {"type": "text", "name": "小红书主页链接", "style": {"type": "url"}},
-    "小红书持续跟踪": {"type": "checkbox", "name": "小红书持续跟踪"},
+    "平台": ps.PLATFORM_FIELD_SPEC_MULTI,
+    "平台用户ID": ps.CREATOR_PLATFORM_ID_FIELD_SPEC,
+    "主页链接": {"type": "text", "name": "主页链接", "style": {"type": "url"}},
+    "是否持续跟踪": {"type": "checkbox", "name": "是否持续跟踪"},
 }
 
 
 VIDEO_FIELDS = {
-    "平台": {
-        "type": "select",
-        "name": "平台",
-        "multiple": False,
-        "options": [
-            {"name": "B站", "hue": "Blue", "lightness": "Lighter"},
-            {"name": "抖音", "hue": "Orange", "lightness": "Lighter"},
-            {"name": PLATFORM_LABEL, "hue": "Carmine", "lightness": "Lighter"},
-        ],
-    },
-    "平台视频ID": {"type": "text", "name": "平台视频ID"},
+    "平台": ps.PLATFORM_FIELD_SPEC_SINGLE,
+    "平台视频ID": ps.VIDEO_PLATFORM_ID_FIELD_SPEC,
     "视频文件路径": {"type": "text", "name": "视频文件路径"},
     "元数据文件路径": {"type": "text", "name": "元数据文件路径"},
     "视频文案路径": {"type": "text", "name": "视频文案路径"},
@@ -286,10 +269,7 @@ def select_has(value, option):
 
 
 def platform_value(field_map, label):
-    field = field_map.get("平台") or {}
-    if field.get("multiple") is True:
-        return [label]
-    return label
+    return ps.platform_cell(field_map, label)
 
 
 def note_id_from_url(value):
@@ -350,7 +330,7 @@ def build_items(download_manifest, *, include_dry_run_items=False):
             "title": title,
             "published_at": iso_to_feishu_datetime(snapshot.get("inferred_created_at")),
             "video_path": entry.get("video_path") or first_media_path(snapshot, {".mp4", ".m4v", ".mov", ".webm", ".mkv"}),
-            "metadata_path": str(snapshot_path),
+            "metadata_path": entry.get("metadata_path") or str(snapshot_path),
             "content_path": entry.get("content_path") or str(snapshot_path.parent / "note-content.txt"),
             "cover_path": entry.get("cover_path") or first_media_path(snapshot, {".jpg", ".jpeg", ".png", ".webp", ".avif"}),
             "note_dir": entry.get("note_dir") or str(snapshot_path.parent),
@@ -366,12 +346,9 @@ def build_items(download_manifest, *, include_dry_run_items=False):
 def load_creators(config):
     desired = [
         "博主名称",
-        "B站MID",
+        "平台用户ID",
         "主页链接",
         "是否持续跟踪",
-        "小红书主页链接",
-        "小红书用户ID",
-        "小红书持续跟踪",
         "平台",
     ]
     table_id = config["tables"]["creators"]["table_id"]
@@ -386,7 +363,6 @@ def load_creators(config):
 def load_videos(config):
     desired = [
         "视频标题",
-        "BVID",
         "视频链接",
         "关联博主",
         "平台",
@@ -409,28 +385,18 @@ def find_creator(creators, item):
                 return row
     user_id = str(item.get("user_id") or "").strip()
     for row in creators:
-        if user_id and str(row.get("小红书用户ID") or "").strip() == user_id:
+        if (
+            user_id
+            and ps.has_platform(row.get("平台"), PLATFORM_LABEL)
+            and ps.creator_platform_id(row, PLATFORM_LABEL) == user_id
+        ):
             return row
     name = str(item.get("creator_name") or "").strip().lower()
     for row in creators:
-        if name and str(row.get("博主名称") or "").strip().lower() == name:
+        same_name = name and str(row.get("博主名称") or "").strip().lower() == name
+        if same_name and (ps.has_platform(row.get("平台"), PLATFORM_LABEL) or not row.get("平台")):
             return row
     return None
-
-
-def creator_platforms(row):
-    platforms = row.get("平台")
-    if isinstance(platforms, list):
-        values = [str(item.get("name") if isinstance(item, dict) else item) for item in platforms if item]
-    elif platforms:
-        values = [str(platforms)]
-    else:
-        values = []
-    if row.get("B站MID") and "B站" not in values:
-        values.append("B站")
-    if PLATFORM_LABEL not in values:
-        values.append(PLATFORM_LABEL)
-    return values
 
 
 def create_creator(config, item, creator_field_map, *, dry_run=False):
@@ -438,11 +404,8 @@ def create_creator(config, item, creator_field_map, *, dry_run=False):
         "博主名称": item["creator_name"],
         "来源": "手动新增",
         "主页链接": item["creator_url"],
-        "B站MID": "",
-        "是否持续跟踪": False,
-        "小红书主页链接": item["creator_url"],
-        "小红书用户ID": item.get("user_id") or "",
-        "小红书持续跟踪": True,
+        "是否持续跟踪": True,
+        "平台用户ID": item.get("user_id") or "",
         "平台": platform_value(creator_field_map, PLATFORM_LABEL),
         "最近采集时间": now_str(),
     }
@@ -453,7 +416,7 @@ def create_creator(config, item, creator_field_map, *, dry_run=False):
         return {
             "_record_id": f"dry_creator_{item.get('user_id') or item.get('creator_key')}",
             "博主名称": item["creator_name"],
-            "B站MID": "",
+            "平台用户ID": item.get("user_id") or "",
             "平台": [PLATFORM_LABEL],
             "dry_run": True,
             "fields": fields,
@@ -468,17 +431,20 @@ def create_creator(config, item, creator_field_map, *, dry_run=False):
     record_ids = data.get("data", {}).get("record_id_list") or []
     if not record_ids:
         raise RuntimeError(f"creator create returned no record id: {data}")
-    return {"_record_id": record_ids[0], "博主名称": item["creator_name"], "B站MID": "", "平台": [PLATFORM_LABEL]}
+    return {
+        "_record_id": record_ids[0],
+        "博主名称": item["creator_name"],
+        "平台用户ID": item.get("user_id") or "",
+        "平台": [PLATFORM_LABEL],
+    }
 
 
 def update_creator(config, creator, item, creator_field_map, *, dry_run=False):
     patch = {
-        "小红书主页链接": item["creator_url"],
-        "小红书用户ID": item.get("user_id") or creator.get("小红书用户ID") or "",
-        "小红书持续跟踪": True,
-        "平台": platform_value(creator_field_map, PLATFORM_LABEL)
-        if creator_field_map.get("平台", {}).get("multiple") is not True
-        else creator_platforms(creator),
+        "主页链接": item["creator_url"],
+        "平台用户ID": item.get("user_id") or ps.creator_platform_id(creator, PLATFORM_LABEL),
+        "是否持续跟踪": True,
+        "平台": platform_value(creator_field_map, PLATFORM_LABEL),
         "最近采集时间": now_str(),
     }
     patch = {name: value for name, value in patch.items() if name in creator_field_map}

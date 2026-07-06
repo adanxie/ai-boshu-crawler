@@ -1,0 +1,4 @@
+interface:
+  display_name: "小红书视频链接"
+  short_description: "输入小红书用户主页链接，输出前两条作品完整链接含token"
+  default_prompt: "Use $xhs-video-links to get the first two Xiaohongshu video links from a profile URL."

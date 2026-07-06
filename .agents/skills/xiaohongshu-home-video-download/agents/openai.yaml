@@ -1,4 +1,4 @@
 interface:
-  display_name: "Xiaohongshu home video download"
-  short_description: "Download newest profile video and sanitized snapshot"
-  default_prompt: "Use this skill to download the latest video from a Xiaohongshu profile."
+  display_name: "小红书主页视频下载"
+  short_description: "输入小红书用户主页，下载最新 1 或 3 条视频并生成项目 manifest。"
+  default_prompt: "Use $xiaohongshu-home-video-download to download the latest Xiaohongshu profile video notes into the project artifact format."

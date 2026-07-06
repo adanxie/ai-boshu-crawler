@@ -24,7 +24,7 @@ Primary costs:
 
 ## Daily Check Expected Cost
 
-After the baseline is in Feishu, most latest BVIDs should already exist, so daily runs should usually be much faster:
+After the baseline is in Feishu, most latest Bilibili platform video IDs should already exist, so daily runs should usually be much faster:
 
 - If no creators updated, the run mostly pays listing cost.
 - If a few creators updated, it pays listing cost plus only those downloads.
@@ -32,6 +32,6 @@ After the baseline is in Feishu, most latest BVIDs should already exist, so dail
 
 ## Optimization Ideas
 
-- Keep `视频` table populated with BVIDs so `skipped_existing` stops redundant downloads.
+- Keep `视频` table populated with `平台=B站 + 平台视频ID` so `skipped_existing` stops redundant downloads.
 - Avoid relying on `--cookies-from-browser chrome`; use the public fallback paths unless the user explicitly provides a safe cookies file.
 - If daily checks are still slow, add a separate lightweight listing cache per MID with last-seen BVIDs before attempting metadata/download.

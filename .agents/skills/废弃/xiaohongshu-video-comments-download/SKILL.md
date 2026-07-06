@@ -21,6 +21,25 @@ Use this skill when the user wants all comments for a Xiaohongshu video note, in
 node ".agents\skills\xiaohongshu-video-comments-download\scripts\download-video-comments.mjs" "https://www.xiaohongshu.com/explore/NOTE_ID?xsec_token=..." --output ".tmp\xhs-download"
 ```
 
+## Chrome Plugin Producer
+
+When the user explicitly asks to try the Codex Chrome plugin instead of OpenCLI browser sessions, use:
+
+```js
+var { collectXiaohongshuCommentsWithChrome } = await import("file:///E:/projects/codexProjects/AI%E5%8D%9A%E4%B8%BB%E7%88%AC%E5%8F%96/.agents/skills/xiaohongshu-video-comments-download/scripts/xiaohongshu_chrome_comments_helper.mjs");
+var tab = await browser.tabs.new();
+var result = await collectXiaohongshuCommentsWithChrome({
+  tab,
+  notes: ["https://www.xiaohongshu.com/explore/NOTE_ID"],
+  outputDir: "E:/projects/codexProjects/AI博主爬取/downloads/xiaohongshu-comments-chrome",
+  maxScrollRounds: 28,
+  maxReplyRounds: 14
+});
+await browser.tabs.finalize({ keep: [] });
+```
+
+This helper is a DOM-visible extraction path: it scrolls the real `.note-scroller`, expands visible reply buttons, and writes local `comments.json`, `comments-full.json`, and a manifest. It does not replay signed Xiaohongshu comment APIs. Stop immediately if Chrome shows security verification or request-frequency protection.
+
 ## Options
 
 - `--output <dir>`: output root, default `.tmp/xhs-download`.

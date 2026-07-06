@@ -10,6 +10,7 @@ from datetime import datetime
 from pathlib import Path
 
 import download_bili_following_latest as bili
+import platform_schema as ps
 
 
 ROOT = Path(__file__).resolve().parent
@@ -23,14 +24,8 @@ FIELD_SET = [
     "博主名称",
     "来源",
     "主页链接",
-    "B站MID",
+    "平台用户ID",
     "是否持续跟踪",
-    "抖音主页链接",
-    "抖音SecUID",
-    "抖音持续跟踪",
-    "小红书主页链接",
-    "小红书用户ID",
-    "小红书持续跟踪",
     "小红书获赞收藏数显示",
     "小红书获赞收藏数数字",
     "平台",
@@ -40,33 +35,16 @@ FIELD_SET = [
 ]
 
 REQUIRED_BY_PLATFORM = {
-    "bili": ["博主名称", "主页链接", "B站MID", "平台", "是否持续跟踪", "最近采集时间"],
-    "douyin": ["博主名称", "主页链接", "抖音主页链接", "抖音SecUID", "平台", "抖音持续跟踪", "最近采集时间"],
-    "xiaohongshu": [
-        "博主名称",
-        "主页链接",
-        "小红书主页链接",
-        "小红书用户ID",
-        "平台",
-        "小红书持续跟踪",
-        "最近采集时间",
-    ],
+    "bili": ["博主名称", "主页链接", "平台用户ID", "平台", "是否持续跟踪", "最近采集时间"],
+    "douyin": ["博主名称", "主页链接", "平台用户ID", "平台", "是否持续跟踪", "最近采集时间"],
+    "xiaohongshu": ["博主名称", "主页链接", "平台用户ID", "平台", "是否持续跟踪", "最近采集时间"],
 }
 
 CREATOR_FIELD_SPECS = {
-    "平台": {
-        "type": "select",
-        "name": "平台",
-        "multiple": True,
-        "options": [
-            {"name": "B站", "hue": "Blue", "lightness": "Lighter"},
-            {"name": "抖音", "hue": "Orange", "lightness": "Lighter"},
-            {"name": "小红书", "hue": "Carmine", "lightness": "Lighter"},
-        ],
-    },
-    "小红书用户ID": {"type": "text", "name": "小红书用户ID"},
-    "小红书主页链接": {"type": "text", "name": "小红书主页链接", "style": {"type": "url"}},
-    "小红书持续跟踪": {"type": "checkbox", "name": "小红书持续跟踪"},
+    "平台": ps.PLATFORM_FIELD_SPEC_MULTI,
+    "平台用户ID": ps.CREATOR_PLATFORM_ID_FIELD_SPEC,
+    "主页链接": {"type": "text", "name": "主页链接", "style": {"type": "url"}},
+    "是否持续跟踪": {"type": "checkbox", "name": "是否持续跟踪"},
     "小红书获赞收藏数显示": {"type": "text", "name": "小红书获赞收藏数显示"},
     "小红书获赞收藏数数字": {
         "type": "number",
@@ -249,7 +227,7 @@ def fetch_bili_profile(url):
         "fans_number": None,
         "field_sources": {
             "主页链接": "input_url",
-            "B站MID": "url",
+            "平台用户ID": "url",
             "平台": "detector",
             "是否持续跟踪": "argument_default",
             "最近采集时间": "local_clock",
@@ -449,10 +427,9 @@ def fetch_douyin_profile(url):
         "field_sources": {
             "博主名称": payload.get("name_source") or "douyin_cdp_dom",
             "主页链接": "input_url",
-            "抖音主页链接": "input_url",
-            "抖音SecUID": "url",
+            "平台用户ID": "url",
             "平台": "detector",
-            "抖音持续跟踪": "argument_default",
+            "是否持续跟踪": "argument_default",
             "最近采集时间": "local_clock",
             "粉丝数显示": "douyin_cdp_dom" if fans_display else "unavailable",
             "粉丝数数字": "douyin_cdp_dom" if fans_number is not None else "unavailable",
@@ -643,10 +620,9 @@ def fetch_xhs_profile(url):
         "field_sources": {
             "博主名称": "xiaohongshu_cdp_dom",
             "主页链接": "input_url_normalized_without_xsec_token",
-            "小红书主页链接": "input_url_normalized_without_xsec_token",
-            "小红书用户ID": "url",
+            "平台用户ID": "url",
             "平台": "detector",
-            "小红书持续跟踪": "argument_default",
+            "是否持续跟踪": "argument_default",
             "最近采集时间": "local_clock",
             "粉丝数显示": "xiaohongshu_cdp_dom" if fans_display else "unavailable",
             "粉丝数数字": "xiaohongshu_cdp_dom" if fans_number is not None else "unavailable",
@@ -683,20 +659,7 @@ def select_platform_value(field, platforms):
 
 
 def existing_platforms(row):
-    value = row.get("平台")
-    if isinstance(value, list):
-        platforms = [str(item) for item in value if item]
-    elif value:
-        platforms = [str(value)]
-    else:
-        platforms = []
-    if row.get("B站MID") and "B站" not in platforms:
-        platforms.append("B站")
-    if row.get("抖音SecUID") and "抖音" not in platforms:
-        platforms.append("抖音")
-    if row.get("小红书用户ID") and "小红书" not in platforms:
-        platforms.append("小红书")
-    return platforms
+    return ps.platform_values(row.get("平台"))
 
 
 def platform_label(platform):
@@ -847,34 +810,11 @@ def build_values(profile, field_map, *, track):
     values = {
         "博主名称": profile["name"],
         "平台": select_platform_value(field_map["平台"], [label]),
+        "主页链接": profile["url"],
+        "平台用户ID": profile["platform_id"],
+        "是否持续跟踪": bool(track),
         "最近采集时间": now_str(),
     }
-    if profile["platform"] == "bili":
-        values.update(
-            {
-                "主页链接": profile["url"],
-                "B站MID": profile["platform_id"],
-                "是否持续跟踪": bool(track),
-            }
-        )
-    elif profile["platform"] == "douyin":
-        values.update(
-            {
-                "主页链接": profile["url"],
-                "抖音主页链接": profile["url"],
-                "抖音SecUID": profile["platform_id"],
-                "抖音持续跟踪": bool(track),
-            }
-        )
-    elif profile["platform"] == "xiaohongshu":
-        values.update(
-            {
-                "主页链接": profile["url"],
-                "小红书主页链接": profile["url"],
-                "小红书用户ID": profile["platform_id"],
-                "小红书持续跟踪": bool(track),
-            }
-        )
     if profile.get("fans_display") is not None and "粉丝数显示" in field_map:
         values["粉丝数显示"] = profile["fans_display"]
     if profile.get("fans_number") is not None and "粉丝数数字" in field_map:
@@ -890,15 +830,8 @@ def merge_patch(existing, desired, field_map, *, overwrite):
     patch = {}
     for name, value in desired.items():
         if name == "平台":
-            current = existing_platforms(existing)
-            incoming = value if isinstance(value, list) else [value]
-            merged = current[:]
-            for item in incoming:
-                if item and item not in merged:
-                    merged.append(item)
-            merged_value = select_platform_value(field_map[name], merged)
-            if merged_value != existing.get(name):
-                patch[name] = merged_value
+            if existing.get(name) != value:
+                patch[name] = value
             continue
         if overwrite or is_empty(existing.get(name)):
             if existing.get(name) != value:
@@ -951,32 +884,23 @@ def update_record(config, table_id, record_id, patch, *, dry_run):
 
 def find_existing(profile, rows):
     platform = profile["platform"]
+    label = platform_label(platform)
     platform_id = str(profile["platform_id"] or "").strip()
-    if platform == "bili" and platform_id:
+    if platform_id:
         for row in rows:
-            if str(row.get("B站MID") or "").strip() == platform_id:
-                return row, "bili_mid"
-    if platform == "douyin" and platform_id:
-        for row in rows:
-            if str(row.get("抖音SecUID") or "").strip() == platform_id:
-                return row, "douyin_sec_uid"
-    if platform == "xiaohongshu" and platform_id:
-        for row in rows:
-            if str(row.get("小红书用户ID") or "").strip() == platform_id:
-                return row, "xiaohongshu_user_id"
-
+            if ps.has_platform(row.get("平台"), label) and ps.creator_platform_id(row, label) == platform_id:
+                return row, "platform_user_id"
     name_key = normalize_name(profile["name"])
     if not name_key:
         return None, None
     for row in rows:
         if normalize_name(row.get("博主名称")) != name_key:
             continue
-        if platform == "bili" and is_empty(row.get("B站MID")):
-            return row, "same_name_missing_bili_mid"
-        if platform == "douyin" and is_empty(row.get("抖音SecUID")):
-            return row, "same_name_missing_douyin_sec_uid"
-        if platform == "xiaohongshu" and is_empty(row.get("小红书用户ID")):
-            return row, "same_name_missing_xiaohongshu_user_id"
+        row_platforms = existing_platforms(row)
+        if label in row_platforms and not ps.creator_platform_id(row, label):
+            return row, "same_name_missing_platform_user_id"
+        if not row_platforms and is_empty(row.get("平台用户ID")):
+            return row, "same_name_missing_platform"
     return None, None
 
 

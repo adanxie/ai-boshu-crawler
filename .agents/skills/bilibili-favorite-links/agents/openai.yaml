@@ -1,0 +1,4 @@
+interface:
+  display_name: "Bilibili Favorite Links"
+  short_description: "Extract Bilibili favorite video URLs."
+  default_prompt: "Extract Bilibili favorite video links from a favorite page and write a manifest."

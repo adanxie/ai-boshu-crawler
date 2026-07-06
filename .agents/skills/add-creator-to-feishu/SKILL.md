@@ -13,7 +13,7 @@ The reusable entrypoint is:
 python .\add_creator_to_feishu.py
 ```
 
-It reads `feishu-base-config.json`, inspects the real Feishu `博主` table fields, parses creator homepage URLs, dedupes by platform ID, writes only the `博主` table, and records a manifest under `downloads/manifests/`.
+It reads `feishu-base-config.json`, inspects the real Feishu `博主` table fields, parses creator homepage URLs, dedupes by `平台 + 平台用户ID`, writes only the `博主` table, and records a manifest under `downloads/manifests/`.
 
 ## Safety Boundaries
 
@@ -47,19 +47,24 @@ Supported arguments:
 
 ## Field Behavior
 
+All platforms:
+
+- One `博主` row represents one platform account.
+- Fill `博主名称`, `主页链接`, `平台用户ID`, `平台`, `是否持续跟踪`, `最近采集时间`.
+- `平台用户ID` stores Bilibili MID, Douyin SecUID, or Xiaohongshu user ID depending on `平台`.
+- Historical fields such as `B站MID`, `抖音SecUID`, `小红书用户ID`, `抖音主页链接`, `小红书主页链接`, `抖音持续跟踪`, and `小红书持续跟踪` were migrated into the unified fields and removed from the Feishu schema.
+
 Bilibili:
 
 - Detect `space.bilibili.com/<mid>`.
-- Fill `博主名称`, `主页链接`, `B站MID`, `平台`, `是否持续跟踪`, `最近采集时间`.
 - Fill `粉丝数显示` and `粉丝数数字` when the Bilibili card API returns reliable fan count.
-- Deduplicate by `B站MID`.
+- Deduplicate by `平台=B站 + 平台用户ID`.
 
 Douyin:
 
 - Detect `douyin.com/user/<sec_uid>`.
-- Fill `博主名称`, `主页链接`, `抖音主页链接`, `抖音SecUID`, `平台`, `抖音持续跟踪`, `最近采集时间`.
 - Fill `粉丝数显示` and `粉丝数数字` when the rendered page exposes reliable fan count.
-- Deduplicate by `抖音SecUID`.
+- Deduplicate by `平台=抖音 + 平台用户ID`.
 - Parsing uses the shared local `web-access` CDP proxy at `http://127.0.0.1:3456` by default, through `download_douyin_latest.py` helpers.
 - Do not auto-start a new direct Chrome CDP bridge for normal runs. A new direct debugging client can trigger Chrome's remote-debugging authorization prompt. Only use `DOUYIN_ALLOW_DIRECT_CDP=1` when the user intentionally accepts a one-off direct fallback.
 - If Chrome remote debugging, login state, captcha, or platform risk control blocks the page, report the failure from the script; do not save cookies or silently create an incomplete row.
@@ -68,9 +73,8 @@ Xiaohongshu:
 
 - Detect `xiaohongshu.com/user/profile/<user_id>`.
 - Normalize the homepage to `https://www.xiaohongshu.com/user/profile/<user_id>` and do not persist `xsec_token`.
-- Fill `博主名称`, `主页链接`, `小红书主页链接`, `小红书用户ID`, `平台`, `小红书持续跟踪`, `最近采集时间`.
 - Fill `粉丝数显示` / `粉丝数数字` and `小红书获赞收藏数显示` / `小红书获赞收藏数数字` only when the rendered page exposes reliable values.
-- Deduplicate by `小红书用户ID`.
+- Deduplicate by `平台=小红书 + 平台用户ID`.
 - Parsing uses the shared local `web-access` CDP proxy at `http://127.0.0.1:3456`. It does not save cookies or start a separate direct Chrome bridge.
 - If login, captcha, risk control, or page-structure changes prevent nickname extraction, fail clearly and do not create an incomplete row.
 
@@ -78,12 +82,11 @@ Xiaohongshu:
 
 Default behavior:
 
-1. Match B站 rows by `B站MID` and 抖音 rows by `抖音SecUID`.
-2. Match 小红书 rows by `小红书用户ID`.
-3. If no ID match exists, allow exact-name merge only when the existing row lacks that platform ID; record the merge basis in the manifest.
-4. If a matching row exists, only fill empty fields by default.
-5. Use `--overwrite` only when the user wants parsed values to replace existing non-empty cells.
-6. Never create a duplicate row for the same platform ID.
+1. Match rows by `平台 + 平台用户ID`.
+2. If no ID match exists, allow exact-name merge only when the existing row lacks a platform and platform ID; record the merge basis in the manifest.
+3. If a matching row exists, only fill empty fields by default.
+4. Use `--overwrite` only when the user wants parsed values to replace existing non-empty cells.
+5. Never create a duplicate row for the same platform ID.
 
 The manifest includes `parsed`, `created`, `updated`, `skipped`, `failed`, `field_sources`, `record_id`, `dedupe_basis`, and error summaries.
 

@@ -1,17 +1,29 @@
 # AI博主爬取
 
-Local ingestion scripts for tracking AI creators on Bilibili and Douyin, downloading recent videos, creating transcript artifacts, and syncing selected metadata back to Feishu Base.
+Local ingestion scripts for tracking AI creators on Bilibili, Douyin, and Xiaohongshu, downloading recent videos, creating transcript artifacts, and syncing selected metadata back to Feishu Base.
 
 ## What Is Included
 
 - `download_bili_following_latest.py`: load tracked Bilibili creators from Feishu Base, download latest videos, collect first-stage metadata, and write task records.
 - `postprocess_bili_videos.py`: backfill Bilibili subtitles or Whisper transcripts for local downloads.
+- `postprocess_platform_videos.py`: platform-neutral transcript post-processing for downloaded videos that already have Feishu video records.
 - `sync_bilibili_comments_to_feishu.py`: fetch and sync representative Bilibili comments into Feishu.
 - `download_douyin_latest.py`: download latest videos from configured Douyin creators.
 - `sync_douyin_to_feishu.py`: sync local Douyin download artifacts into Feishu.
 - `enrich_douyin_feishu.py`: backfill Douyin insight fields from local artifacts.
+- `download_xiaohongshu_latest.py`: read tracked Xiaohongshu creators from Feishu and download latest video notes through the project-local skill.
+- `sync_xiaohongshu_to_feishu.py`: sync Xiaohongshu local artifacts into Feishu video records.
+- `sync_xiaohongshu_comments_to_feishu.py`: fetch Xiaohongshu video-note comments into local files, with bounded optional Feishu comment-table writes.
 - `publish_transcript_docs_to_feishu.py`: create Feishu docs from local transcripts and write document URLs back to Base.
 - `.agents/skills/`: project-local Codex skills for repeated crawl/comment workflows.
+
+## Feishu Base Field Model
+
+- `博主` rows are single-platform accounts. `是否持续跟踪` is the row-level tracking switch.
+- Creator account IDs use `平台用户ID`: Bilibili MID, Douyin SecUID, and Xiaohongshu user ID all live there.
+- Video/note IDs use `平台视频ID`: Bilibili BVID, Douyin aweme_id, and Xiaohongshu note_id all live there.
+- `视频` and `视频评论` use `平台 + 平台视频ID` as the platform-neutral identity. Bilibili BVID values are stored in `平台视频ID`; there is no separate Feishu `BVID` field.
+- Legacy creator fields such as `B站MID`, `抖音SecUID`, `小红书用户ID`, `抖音主页链接`, `小红书主页链接`, `抖音持续跟踪`, and `小红书持续跟踪` have been removed from the Feishu schema after migration to unified fields.
 
 ## Local Setup
 
@@ -40,6 +52,20 @@ Run the cross-platform latest-video workflow:
 python .\download_all_platform_latest.py --platform all
 ```
 
+By default this orchestrator runs the project-local browser preflight before each enabled platform section:
+
+```powershell
+node .\.agents\skills\web-access\scripts\check-deps.mjs
+```
+
+Use `--no-browser-preflight` or `--skip-browser-preflight` only when you intentionally want to bypass the shared Chrome CDP proxy refresh.
+
+Run a bounded end-to-end pass that also invokes the shared post-download transcript postprocess:
+
+```powershell
+python .\download_all_platform_latest.py --platform all --postprocess --postprocess-max-videos 1
+```
+
 Run Bilibili latest-video ingestion only:
 
 ```powershell
@@ -50,6 +76,12 @@ Run Bilibili transcript post-processing:
 
 ```powershell
 python .\postprocess_bili_videos.py --model large-v3-turbo --device cuda
+```
+
+Run platform-neutral transcript post-processing for a Feishu video record:
+
+```powershell
+python .\postprocess_platform_videos.py --record-id <record_id> --model large-v3-turbo --device cuda
 ```
 
 Run Douyin latest-video download:

@@ -11,6 +11,12 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent
 MANIFEST_ROOT = ROOT / "downloads" / "manifests"
+WEB_ACCESS_CHECK_DEPS = ROOT / ".agents" / "skills" / "web-access" / "scripts" / "check-deps.mjs"
+PLATFORM_LABELS = {
+    "bili": "B站",
+    "douyin": "抖音",
+    "xiaohongshu": "小红书",
+}
 
 
 try:
@@ -79,6 +85,12 @@ def run_step(name, args, *, timeout=None):
     }
 
 
+def write_run_result(result):
+    manifest_path = MANIFEST_ROOT / f"{ts_slug()}-all-platform-latest.json"
+    write_json(manifest_path, result)
+    return manifest_path
+
+
 def latest_manifest(pattern, since):
     if not MANIFEST_ROOT.exists():
         return None
@@ -113,6 +125,32 @@ def platform_enabled(args, platform):
     return args.platform in {"all", platform}
 
 
+def build_browser_preflight_command():
+    return ["node", str(WEB_ACCESS_CHECK_DEPS)]
+
+
+def run_browser_preflight(result, args, platform):
+    if not args.browser_preflight:
+        return True
+    step_name = f"{platform}_browser_preflight"
+    step = run_step(step_name, build_browser_preflight_command(), timeout=args.browser_preflight_timeout)
+    result["steps"].append(step)
+    if step["returncode"] == 0:
+        return True
+    result["failures"].append(
+        {
+            "step": step_name,
+            "returncode": step["returncode"],
+            "kind": "browser_preflight",
+        }
+    )
+    if args.stop_on_error:
+        result["ended_at"] = now_str()
+        write_run_result(result)
+        raise SystemExit(step["returncode"])
+    return False
+
+
 def bili_dry_run_summary(args):
     import download_bili_following_latest as bili
 
@@ -121,7 +159,7 @@ def bili_dry_run_summary(args):
     existing = bili.existing_bvids(config)
     return {
         "tracked_creators": len(creators),
-        "existing_bvids": len(existing),
+        "existing_bili_platform_video_ids": len(existing),
         "note": "Bili dry-run does not list remote videos; real run uses download_bili_following_latest.py.",
     }
 
@@ -139,7 +177,9 @@ def build_bili_command(args):
         cmd.extend(["--max-creators", str(args.bili_max_creators)])
     if args.bili_max_total_videos is not None:
         cmd.extend(["--max-total-videos", str(args.bili_max_total_videos)])
-    if args.bili_only_today:
+    if args.bili_recent_days is not None:
+        cmd.extend(["--recent-days", str(args.bili_recent_days)])
+    elif args.bili_only_today:
         cmd.append("--only-today")
     if args.bili_skip_comments:
         cmd.append("--skip-comments")
@@ -172,8 +212,6 @@ def build_douyin_download_command(args):
         cmd.append("--dry-run")
     if args.no_douyin_skip_existing:
         cmd.append("--no-skip-existing-feishu")
-    if not args.include_existing_bili_creators:
-        cmd.append("--skip-bili-linked-creators")
     return cmd
 
 
@@ -199,6 +237,78 @@ def build_douyin_enrich_command(args):
     return cmd
 
 
+def build_platform_postprocess_command(args, platform, manifest_path):
+    cmd = [
+        sys.executable,
+        str(ROOT / "postprocess_platform_videos.py"),
+        "--platform",
+        PLATFORM_LABELS[platform],
+        "--download-manifest",
+        str(manifest_path),
+        "--model",
+        args.postprocess_model,
+        "--device",
+        args.postprocess_device,
+        "--language",
+        args.postprocess_language,
+        "--threads",
+        str(args.postprocess_threads),
+    ]
+    if args.postprocess_max_videos is not None:
+        cmd.extend(["--max-videos", str(args.postprocess_max_videos)])
+    if args.postprocess_max_parts is not None:
+        cmd.extend(["--max-parts", str(args.postprocess_max_parts)])
+    if args.postprocess_max_duration_seconds is None:
+        cmd.append("--include-long")
+    else:
+        cmd.extend(["--max-duration-seconds", str(args.postprocess_max_duration_seconds)])
+    if args.postprocess_ignore_source_subtitles:
+        cmd.append("--ignore-source-subtitles")
+    if args.postprocess_audio_only:
+        cmd.append("--audio-only")
+    if args.postprocess_force:
+        cmd.append("--force")
+    if args.dry_run:
+        cmd.append("--dry-run")
+    return cmd
+
+
+def should_postprocess(args, manifest_path, summary):
+    if not args.postprocess or not manifest_path:
+        return False
+    if args.dry_run:
+        return True
+    if summary is None:
+        return True
+    for key in ["downloaded", "created_video_records", "synced", "successes"]:
+        try:
+            if int(summary.get(key) or 0) > 0:
+                return True
+        except (TypeError, ValueError, AttributeError):
+            continue
+    return False
+
+
+def run_postprocess_step(result, args, platform, manifest_path, summary):
+    if not should_postprocess(args, manifest_path, summary):
+        return None
+    before = time.time()
+    step_name = f"{platform}_postprocess"
+    step = run_step(step_name, build_platform_postprocess_command(args, platform, manifest_path), timeout=None)
+    result["steps"].append(step)
+    manifest = latest_manifest("*-platform-postprocess.json", before)
+    if manifest:
+        result["manifests"][step_name] = str(manifest)
+        result["summaries"][step_name] = read_manifest_summary(manifest)
+    if step["returncode"] != 0:
+        result["failures"].append({"step": step_name, "returncode": step["returncode"]})
+        if args.stop_on_error:
+            result["ended_at"] = now_str()
+            write_json(MANIFEST_ROOT / f"{ts_slug()}-all-platform-latest.json", result)
+            raise SystemExit(step["returncode"])
+    return step
+
+
 def build_xiaohongshu_download_command(args):
     cmd = [
         sys.executable,
@@ -211,6 +321,8 @@ def build_xiaohongshu_download_command(args):
         "--skill-timeout",
         str(args.xiaohongshu_skill_timeout),
     ]
+    if args.xiaohongshu_external_browser_manifest:
+        cmd.extend(["--external-browser-manifest", str(args.xiaohongshu_external_browser_manifest)])
     if args.xiaohongshu_max_creators is not None:
         cmd.extend(["--max-creators", str(args.xiaohongshu_max_creators)])
     if args.xiaohongshu_max_total_videos is not None:
@@ -265,12 +377,38 @@ def parse_args():
     parser.add_argument("--platform", choices=["all", "bili", "douyin", "xiaohongshu"], default="all")
     parser.add_argument("--dry-run", action="store_true", help="Do not write or download Bili; parse Douyin only.")
     parser.add_argument("--stop-on-error", action="store_true")
+    parser.add_argument(
+        "--browser-preflight",
+        action=argparse.BooleanOptionalAction,
+        default=True,
+        help="Before each enabled platform section, run project-local web-access check-deps.mjs to refresh the shared Chrome CDP proxy.",
+    )
+    parser.add_argument("--skip-browser-preflight", dest="browser_preflight", action="store_false", help=argparse.SUPPRESS)
+    parser.add_argument("--browser-preflight-timeout", type=int, default=120)
+
+    parser.add_argument(
+        "--postprocess",
+        action=argparse.BooleanOptionalAction,
+        default=False,
+        help="After a platform download/sync step, run the platform-neutral transcript postprocess entrypoint. Default: off.",
+    )
+    parser.add_argument("--postprocess-model", default="large-v3-turbo")
+    parser.add_argument("--postprocess-device", default="cuda")
+    parser.add_argument("--postprocess-language", default="zh")
+    parser.add_argument("--postprocess-threads", type=int, default=4)
+    parser.add_argument("--postprocess-max-videos", type=int, default=1, help="Safety cap for one run. Use a larger value explicitly for batch jobs.")
+    parser.add_argument("--postprocess-max-parts", type=int)
+    parser.add_argument("--postprocess-max-duration-seconds", type=int, default=60 * 60)
+    parser.add_argument("--postprocess-ignore-source-subtitles", action="store_true")
+    parser.add_argument("--postprocess-audio-only", action="store_true")
+    parser.add_argument("--postprocess-force", action="store_true")
 
     parser.add_argument("--bili-videos-per-creator", type=int, default=3)
     parser.add_argument("--bili-max-creators", type=int, default=None)
     parser.add_argument("--bili-max-total-videos", type=int, default=None)
     parser.add_argument("--bili-retries", type=int, default=1)
-    parser.add_argument("--bili-only-today", action="store_true")
+    parser.add_argument("--bili-only-today", action="store_true", help="Compatibility alias for --bili-recent-days 1.")
+    parser.add_argument("--bili-recent-days", type=int, default=None, help="Restrict Bilibili writes to videos published in the last N days.")
     parser.add_argument("--bili-skip-comments", action="store_true")
 
     parser.add_argument("--douyin-videos-per-creator", type=int, default=1)
@@ -285,8 +423,9 @@ def parse_args():
     parser.add_argument("--no-douyin-skip-existing", action="store_true")
     parser.add_argument(
         "--include-existing-bili-creators",
-        action="store_true",
-        help="When syncing Douyin, also create Douyin video rows for creators that already have a Bili MID.",
+        action=argparse.BooleanOptionalAction,
+        default=True,
+        help="Deprecated compatibility switch. Douyin platform accounts are included by default in the unified one-platform-row schema.",
     )
 
     parser.add_argument("--xiaohongshu-videos-per-creator", type=int, default=1)
@@ -295,6 +434,10 @@ def parse_args():
     parser.add_argument("--xiaohongshu-profile-limit", type=int, default=20)
     parser.add_argument("--xiaohongshu-profile-order", action="store_true")
     parser.add_argument("--xiaohongshu-skill-timeout", type=int, default=600)
+    parser.add_argument(
+        "--xiaohongshu-external-browser-manifest",
+        help="Use a Chrome plugin Xiaohongshu video manifest instead of the OpenCLI home-video path.",
+    )
     parser.add_argument("--no-xiaohongshu-skip-existing", action="store_true")
     parser.add_argument("--xiaohongshu-comments", action="store_true", help="After Xiaohongshu sync, fetch comments for a small bounded set.")
     parser.add_argument("--xiaohongshu-comments-local-only", action="store_true", help="Fetch Xiaohongshu comments locally without Feishu comment writes.")
@@ -322,6 +465,7 @@ def main():
     }
 
     if platform_enabled(args, "bili"):
+        run_browser_preflight(result, args, "bili")
         if args.dry_run:
             summary = bili_dry_run_summary(args)
             result["summaries"]["bili"] = summary
@@ -340,8 +484,11 @@ def main():
                     result["ended_at"] = now_str()
                     write_json(MANIFEST_ROOT / f"{ts_slug()}-all-platform-latest.json", result)
                     raise SystemExit(step["returncode"])
+            if step["returncode"] == 0:
+                run_postprocess_step(result, args, "bili", manifest, result["summaries"].get("bili_download"))
 
     if platform_enabled(args, "douyin"):
+        run_browser_preflight(result, args, "douyin")
         before = time.time()
         step = run_step("douyin_download", build_douyin_download_command(args), timeout=None)
         result["steps"].append(step)
@@ -358,6 +505,7 @@ def main():
                 result["ended_at"] = now_str()
                 write_json(MANIFEST_ROOT / f"{ts_slug()}-all-platform-latest.json", result)
                 raise SystemExit(step["returncode"])
+        douyin_sync_ok = args.dry_run
         if not args.dry_run and douyin_manifest and (douyin_summary or {}).get("downloaded", 0) > 0:
             sync_before = time.time()
             sync_step = run_step("douyin_feishu_sync", build_douyin_sync_command(args, douyin_manifest), timeout=None)
@@ -372,6 +520,10 @@ def main():
                     result["ended_at"] = now_str()
                     write_json(MANIFEST_ROOT / f"{ts_slug()}-all-platform-latest.json", result)
                     raise SystemExit(sync_step["returncode"])
+            else:
+                douyin_sync_ok = True
+        if douyin_sync_ok:
+            run_postprocess_step(result, args, "douyin", douyin_manifest, douyin_summary)
         if not args.dry_run and args.douyin_enrich and step["returncode"] == 0:
             enrich_before = time.time()
             enrich_step = run_step("douyin_feishu_enrich", build_douyin_enrich_command(args), timeout=None)
@@ -388,6 +540,7 @@ def main():
                     raise SystemExit(enrich_step["returncode"])
 
     if platform_enabled(args, "xiaohongshu"):
+        run_browser_preflight(result, args, "xiaohongshu")
         before = time.time()
         step = run_step("xiaohongshu_download", build_xiaohongshu_download_command(args), timeout=None)
         result["steps"].append(step)
@@ -404,6 +557,7 @@ def main():
                 result["ended_at"] = now_str()
                 write_json(MANIFEST_ROOT / f"{ts_slug()}-all-platform-latest.json", result)
                 raise SystemExit(step["returncode"])
+        xhs_sync_ok = args.dry_run
         if xhs_manifest and (args.dry_run or (xhs_summary or {}).get("downloaded", 0) > 0):
             sync_before = time.time()
             sync_step = run_step(
@@ -422,6 +576,8 @@ def main():
                     result["ended_at"] = now_str()
                     write_json(MANIFEST_ROOT / f"{ts_slug()}-all-platform-latest.json", result)
                     raise SystemExit(sync_step["returncode"])
+            else:
+                xhs_sync_ok = True
         if not args.dry_run and args.xiaohongshu_comments and xhs_manifest and (xhs_summary or {}).get("downloaded", 0) > 0:
             comments_before = time.time()
             comments_step = run_step(
@@ -440,6 +596,8 @@ def main():
                     result["ended_at"] = now_str()
                     write_json(MANIFEST_ROOT / f"{ts_slug()}-all-platform-latest.json", result)
                     raise SystemExit(comments_step["returncode"])
+        if xhs_sync_ok:
+            run_postprocess_step(result, args, "xiaohongshu", xhs_manifest, xhs_summary)
 
     result["ended_at"] = now_str()
     result["summary"] = {
@@ -447,8 +605,7 @@ def main():
         "failed_steps": len(result["failures"]),
         "dry_run": args.dry_run,
     }
-    manifest_path = MANIFEST_ROOT / f"{ts_slug()}-all-platform-latest.json"
-    write_json(manifest_path, result)
+    manifest_path = write_run_result(result)
     print(json.dumps({"manifest": str(manifest_path), "summary": result["summary"], "summaries": result["summaries"]}, ensure_ascii=False, indent=2))
     if result["failures"]:
         raise SystemExit(1)

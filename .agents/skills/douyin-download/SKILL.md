@@ -31,6 +31,14 @@ python scripts/dy_yt.py "https://v.douyin.com/Bcc5DDOY2cs/"
 
 The downloader defaults to `DOUYIN_CDP_PROXY_URL=http://127.0.0.1:3456`. If that shared proxy is unavailable or not connected to Chrome, the script fails with a clear CDP/proxy error instead of starting a new direct bridge.
 
+For the project daily creator workflow, `download_douyin_latest.py` can also accept browser results produced outside the local CDP proxy:
+
+```bash
+python .\download_douyin_latest.py --from-feishu --videos-per-creator 1 --external-browser-manifest downloads\manifests\douyin-chrome-browser-results.json --transcribe --model large-v3-turbo --device cuda
+```
+
+Use this when a Codex Chrome plugin step has already opened the creator/video pages and written selected videos plus real CDN media URLs. See `references/external-browser-manifest.md` for the JSON contract. Matched videos will skip the internal CDP page parser; unmatched creators still fall back to the existing proxy path.
+
 Only use the legacy direct bridge when the user intentionally accepts a one-off Chrome remote-debugging authorization prompt:
 
 ```bash

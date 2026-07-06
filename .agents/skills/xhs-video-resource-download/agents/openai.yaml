@@ -1,0 +1,4 @@
+interface:
+  display_name: "XHS Video Resource Download"
+  short_description: "Download Xiaohongshu videos into media resource packs."
+  default_prompt: "Download this Xiaohongshu video note and return the video file, extracted audio, metadata, hashes, and manifest."

@@ -20,6 +20,9 @@ DEFAULT_OUT_ROOT = ROOT / "downloads" / "xiaohongshu"
 COMMENTS_SKILL_SCRIPT = (
     ROOT / ".agents" / "skills" / "xiaohongshu-video-comments-download" / "scripts" / "download-video-comments.mjs"
 )
+DEPRECATED_COMMENTS_SKILL_SCRIPT = (
+    ROOT / ".agents" / "skills" / "废弃" / "xiaohongshu-video-comments-download" / "scripts" / "download-video-comments.mjs"
+)
 PLATFORM_LABEL = "小红书"
 
 
@@ -311,6 +314,11 @@ def resolve_signed_note_url(item, args):
 
 def run_comments_skill(item, signed_url, args):
     if not COMMENTS_SKILL_SCRIPT.exists():
+        if DEPRECATED_COMMENTS_SKILL_SCRIPT.exists():
+            raise RuntimeError(
+                "Xiaohongshu comments skill is deprecated and not active. "
+                "Restore or replace .agents/skills/xiaohongshu-video-comments-download before running this sync."
+            )
         raise RuntimeError(f"Xiaohongshu comments skill script not found: {COMMENTS_SKILL_SCRIPT}")
     output_root = Path(item["output_root"])
     if not output_root.is_absolute():
@@ -563,7 +571,6 @@ def comment_to_row(comment, video_record_id, captured_at):
         "平台视频ID": comment["platform_video_id"],
         "评论ID": comment["comment_id"],
         "关联视频": [{"id": video_record_id}] if video_record_id else [],
-        "BVID": "",
         "评论层级": int(comment.get("level") or 0),
         "父评论ID": str(comment.get("parent_comment_id") or "0"),
         "根评论ID": str(comment.get("root_comment_id") or ""),
@@ -589,7 +596,6 @@ def batch_create_comment_records(config, table_id, field_map, comments, video_re
         "平台视频ID",
         "评论ID",
         "关联视频",
-        "BVID",
         "评论层级",
         "父评论ID",
         "根评论ID",

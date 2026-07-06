@@ -7,6 +7,7 @@ from datetime import datetime
 from pathlib import Path
 
 import download_bili_following_latest as bili
+import platform_schema as ps
 
 
 ROOT = Path(__file__).resolve().parent
@@ -15,32 +16,16 @@ MANIFEST_ROOT = ROOT / "downloads" / "manifests"
 
 
 CREATOR_FIELDS = {
-    "平台": {
-        "type": "select",
-        "name": "平台",
-        "multiple": True,
-        "options": [
-            {"name": "B站", "hue": "Blue"},
-            {"name": "抖音", "hue": "Orange"},
-        ],
-    },
-    "抖音SecUID": {"type": "text", "name": "抖音SecUID"},
-    "抖音主页链接": {"type": "text", "name": "抖音主页链接", "style": {"type": "url"}},
-    "抖音持续跟踪": {"type": "checkbox", "name": "抖音持续跟踪"},
+    "平台": ps.PLATFORM_FIELD_SPEC_MULTI,
+    "平台用户ID": ps.CREATOR_PLATFORM_ID_FIELD_SPEC,
+    "主页链接": {"type": "text", "name": "主页链接", "style": {"type": "url"}},
+    "是否持续跟踪": {"type": "checkbox", "name": "是否持续跟踪"},
 }
 
 
 VIDEO_FIELDS = {
-    "平台": {
-        "type": "select",
-        "name": "平台",
-        "multiple": False,
-        "options": [
-            {"name": "B站", "hue": "Blue"},
-            {"name": "抖音", "hue": "Orange"},
-        ],
-    },
-    "平台视频ID": {"type": "text", "name": "平台视频ID"},
+    "平台": ps.PLATFORM_FIELD_SPEC_SINGLE,
+    "平台视频ID": ps.VIDEO_PLATFORM_ID_FIELD_SPEC,
     "内容去重状态": {
         "type": "select",
         "name": "内容去重状态",
@@ -152,12 +137,62 @@ def clean_title(title):
     return re.sub(r"\s*-\s*抖音$", "", str(title or "")).strip()
 
 
+def title_from_card_text(text):
+    lines = [line.strip() for line in str(text or "").splitlines() if line.strip()]
+    if not lines:
+        return ""
+    # Douyin profile cards often expose like/comment counts as the first line,
+    # followed by the actual title/caption.
+    if re.fullmatch(r"[\d,.万wWkK+]+", lines[0]):
+        lines = lines[1:]
+    if lines and lines[0] in {"置顶", "合集"}:
+        lines = lines[1:]
+    return clean_title(" ".join(lines))
+
+
+def title_from_description_file(path):
+    if not path:
+        return ""
+    try:
+        text = Path(path).read_text(encoding="utf-8", errors="replace")
+    except OSError:
+        return ""
+    match = re.search(r"^Title:\s*(.+)$", text, flags=re.M)
+    if match:
+        return clean_title(match.group(1))
+    match = re.search(r"^Card text:\s*\n(.+)$", text, flags=re.M | re.S)
+    if match:
+        return title_from_card_text(match.group(1))
+    return ""
+
+
+def extract_video_title(success, metadata):
+    page = metadata.get("page_metadata") or {}
+    selected = metadata.get("selected_card") or {}
+    for value in (
+        page.get("title"),
+        page.get("description"),
+        selected.get("title"),
+        title_from_card_text(selected.get("raw_text")),
+        title_from_description_file(success.get("description_path") or (metadata.get("files") or {}).get("description_path")),
+    ):
+        title = clean_title(value)
+        if title:
+            return title
+    return ""
+
+
 def extract_creator_name(parsed, metadata, creator_config):
     key = (metadata.get("creator") or {}).get("key") or (parsed.get("creator") or {}).get("key")
     if key and key in creator_config:
         configured = str(creator_config[key].get("name") or "").strip()
         if configured and not configured.startswith("douyin_creator_"):
             return configured
+
+    for source in (parsed.get("creator") or {}, metadata.get("creator") or {}):
+        name = str(source.get("name") or "").strip()
+        if name and not name.startswith(("douyin_creator_", "feishu_")):
+            return name
 
     page_title = str(parsed.get("page_title") or "")
     match = re.match(r"(.+?)的抖音\s*-\s*抖音", page_title)
@@ -220,7 +255,7 @@ def build_items(download_manifest, creator_config):
             "sec_uid": extract_sec_uid(creator_url),
             "aweme_id": str(success.get("aweme_id") or metadata.get("aweme_id") or ""),
             "video_url": success.get("video_url") or metadata.get("video_url"),
-            "title": clean_title(page.get("title") or (metadata.get("selected_card") or {}).get("title")),
+            "title": extract_video_title(success, metadata),
             "published_at": extract_published_at(metadata),
             "duration": metadata.get("duration_seconds"),
             "video_path": success.get("video_path"),
@@ -239,12 +274,9 @@ def build_items(download_manifest, creator_config):
 def load_creators(config):
     desired = [
         "博主名称",
-        "B站MID",
+        "平台用户ID",
         "主页链接",
         "是否持续跟踪",
-        "抖音主页链接",
-        "抖音SecUID",
-        "抖音持续跟踪",
         "平台",
     ]
     table_id = config["tables"]["creators"]["table_id"]
@@ -260,7 +292,6 @@ def load_creators(config):
 def load_videos(config):
     desired = [
         "视频标题",
-        "BVID",
         "视频链接",
         "关联博主",
         "平台",
@@ -280,28 +311,18 @@ def load_videos(config):
 def find_creator(creators, item):
     sec_uid = item.get("sec_uid")
     for row in creators:
-        if sec_uid and str(row.get("抖音SecUID") or "").strip() == sec_uid:
+        if (
+            sec_uid
+            and ps.has_platform(row.get("平台"), ps.PLATFORM_DOUYIN)
+            and ps.creator_platform_id(row, ps.PLATFORM_DOUYIN) == sec_uid
+        ):
             return row
     name = item.get("creator_name")
     for row in creators:
-        if str(row.get("博主名称") or "").strip().lower() == str(name or "").strip().lower():
+        same_name = str(row.get("博主名称") or "").strip().lower() == str(name or "").strip().lower()
+        if same_name and (ps.has_platform(row.get("平台"), ps.PLATFORM_DOUYIN) or not row.get("平台")):
             return row
     return None
-
-
-def creator_platforms(row, *, include_douyin=True):
-    platforms = row.get("平台")
-    if isinstance(platforms, list):
-        values = [str(v) for v in platforms if v]
-    elif platforms:
-        values = [str(platforms)]
-    else:
-        values = []
-    if row.get("B站MID") and "B站" not in values:
-        values.append("B站")
-    if include_douyin and "抖音" not in values:
-        values.append("抖音")
-    return values
 
 
 def has_link_to_creator(row, creator_record_id):
@@ -340,37 +361,25 @@ def find_existing_video(videos, item, creator_record_id):
     return None, best_row, best_score
 
 
-def create_creator(config, item, *, dry_run=False):
-    fields = [
-        "博主名称",
-        "来源",
-        "主页链接",
-        "B站MID",
-        "是否持续跟踪",
-        "抖音主页链接",
-        "抖音SecUID",
-        "抖音持续跟踪",
-        "平台",
-        "最近采集时间",
-    ]
-    row = [
-        item["creator_name"],
-        "手动新增",
-        item["creator_url"],
-        "",
-        False,
-        item["creator_url"],
-        item["sec_uid"],
-        True,
-        ["抖音"],
-        now_str(),
-    ]
+def create_creator(config, item, creator_field_map, *, dry_run=False):
+    values = {
+        "博主名称": item["creator_name"],
+        "来源": "手动新增",
+        "主页链接": item["creator_url"],
+        "平台用户ID": item["sec_uid"],
+        "是否持续跟踪": True,
+        "平台": ps.platform_cell(creator_field_map, ps.PLATFORM_DOUYIN),
+        "最近采集时间": now_str(),
+    }
+    values = {name: value for name, value in values.items() if name in creator_field_map}
+    fields = list(values.keys())
+    row = [values[field] for field in fields]
     if dry_run:
         return {
             "_record_id": f"dry_creator_{item['sec_uid'] or item['creator_key']}",
             "博主名称": item["creator_name"],
-            "B站MID": "",
-            "平台": ["抖音"],
+            "平台用户ID": item["sec_uid"],
+            "平台": [ps.PLATFORM_DOUYIN],
             "dry_run": True,
             "fields": fields,
             "row": row,
@@ -384,17 +393,23 @@ def create_creator(config, item, *, dry_run=False):
     record_ids = data.get("data", {}).get("record_id_list") or []
     if not record_ids:
         raise RuntimeError(f"creator create returned no record id: {data}")
-    return {"_record_id": record_ids[0], "博主名称": item["creator_name"], "B站MID": "", "平台": ["抖音"]}
+    return {
+        "_record_id": record_ids[0],
+        "博主名称": item["creator_name"],
+        "平台用户ID": item["sec_uid"],
+        "平台": [ps.PLATFORM_DOUYIN],
+    }
 
 
-def update_creator(config, creator, item, *, dry_run=False):
+def update_creator(config, creator, item, creator_field_map, *, dry_run=False):
     patch = {
-        "抖音主页链接": item["creator_url"],
-        "抖音SecUID": item["sec_uid"],
-        "抖音持续跟踪": True,
-        "平台": creator_platforms(creator),
+        "主页链接": item["creator_url"],
+        "平台用户ID": item["sec_uid"],
+        "是否持续跟踪": True,
+        "平台": ps.platform_cell(creator_field_map, ps.PLATFORM_DOUYIN),
         "最近采集时间": now_str(),
     }
+    patch = {name: value for name, value in patch.items() if name in creator_field_map}
     if dry_run:
         return patch
     run_lark_with_json(
@@ -485,6 +500,11 @@ def sync(args):
         "creators": ensure_fields(config, creators_table, CREATOR_FIELDS, dry_run=args.dry_run),
         "videos": ensure_fields(config, videos_table, VIDEO_FIELDS, dry_run=args.dry_run),
     }
+    creator_field_map = bili.field_names(config, creators_table)
+    if args.dry_run:
+        creator_field_map = dict(creator_field_map)
+        for name, spec in CREATOR_FIELDS.items():
+            creator_field_map.setdefault(name, spec)
 
     creators = load_creators(config)
     videos = load_videos(config)
@@ -507,7 +527,7 @@ def sync(args):
         try:
             creator = find_creator(creators, item)
             if creator:
-                patch = update_creator(config, creator, item, dry_run=args.dry_run)
+                patch = update_creator(config, creator, item, creator_field_map, dry_run=args.dry_run)
                 result["updated_creators"].append(
                     {
                         "name": item["creator_name"],
@@ -516,7 +536,7 @@ def sync(args):
                     }
                 )
             else:
-                creator = create_creator(config, item, dry_run=args.dry_run)
+                creator = create_creator(config, item, creator_field_map, dry_run=args.dry_run)
                 result["created_creators"].append(
                     {"name": item["creator_name"], "record_id": creator.get("_record_id"), "url": item["creator_url"]}
                 )
@@ -538,7 +558,7 @@ def sync(args):
                 )
                 continue
 
-            has_bili_mid = bool(str(creator.get("B站MID") or "").strip())
+            has_bili_mid = ps.has_platform(creator.get("平台"), ps.PLATFORM_BILI)
             if has_bili_mid and not args.include_existing_bili_creators:
                 result["skipped_videos"].append(
                     {

@@ -1,0 +1,4 @@
+interface:
+  display_name: "Favorites Runner"
+  short_description: "Run Feishu favorites extraction and write manifests."
+  default_prompt: "Read the Feishu favorites table, extract favorite links by platform, and write manifests plus a download plan."

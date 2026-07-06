@@ -1,0 +1,7 @@
+interface:
+  display_name: "短视频口播二创"
+  short_description: "基于口播稿可读版改写成适合抖音发布的二创口播稿，保留核心观点"
+  default_prompt: "使用 $short-video-remix 基于“口播稿（可读版）”生成二创版。"
+
+policy:
+  allow_implicit_invocation: true

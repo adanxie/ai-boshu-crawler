@@ -1,6 +1,6 @@
 ---
 name: bili-daily-update-check
-description: Check whether Feishu Base creators marked 是否持续跟踪=true published Bilibili videos today, download only today's new videos, write successful rows to the Feishu 视频 table, and write a 爬取任务日志 record. Use when the user asks for 当天更新检查, 今日新增视频, 每日增量爬取, or to check followed/tracked Bilibili creators for new videos today.
+description: Check whether Feishu Base creators marked 是否持续跟踪=true published Bilibili videos in the recent 7-day window, download new videos in that window, write successful rows to the Feishu 视频 table, and write a 爬取任务日志 record. Use when the user asks for 近一周更新检查, 最近新增视频, 每日增量爬取, or to check followed/tracked Bilibili creators for recent new videos.
 ---
 
 # Bili Daily Update Check
@@ -15,7 +15,23 @@ This skill reuses the project script:
 python .\download_bili_following_latest.py
 ```
 
-Daily mode must use `--only-today`. This keeps the run focused on videos whose metadata publish date is today's local date and prevents historical missing videos from being written as daily updates.
+Daily mode must use `--recent-days 7`. This keeps the run focused on videos whose metadata publish date falls in the rolling 7-day window ending on the run date and prevents older historical missing videos from being written as daily updates.
+
+For cross-platform daily runs, the current short-term stability policy is to run the project-local browser preflight before each enabled platform section:
+
+```powershell
+node .\.agents\skills\web-access\scripts\check-deps.mjs
+```
+
+`download_all_platform_latest.py` does this by default through `bili_browser_preflight`, `douyin_browser_preflight`, and `xiaohongshu_browser_preflight` steps. Use `--no-browser-preflight` or `--skip-browser-preflight` only for deliberate debugging.
+
+Experimental Chrome-plugin listing path:
+
+- Use `.agents\skills\bili-daily-update-check\scripts\bilibili_chrome_latest_helper.mjs` when the Bilibili latest-video listing layer should avoid the project-local web-access CDP proxy or headless Playwright search fallback.
+- The helper produces a local manifest with creator identifiers plus selected public BVID/video URLs.
+- Pass that manifest to `download_bili_following_latest.py --external-browser-manifest <json>`.
+- This only replaces the creator-page latest-video discovery step. Downloading, Feishu dedupe, metadata checks, `--recent-days 7`, task logs, postprocess, transcript docs, and bounded comment sync stay in the normal Python workflow.
+- Do not print or commit short-lived manifest internals. Final reports should mention counts and paths, not browser session details.
 
 ## Required Skills
 
@@ -34,7 +50,7 @@ Run from the project root:
 
 ```powershell
 Set-Location 'E:\projects\codexProjects\AI博主爬取'
-python .\download_bili_following_latest.py --only-today --retries 1
+python .\download_bili_following_latest.py --recent-days 7 --retries 1
 ```
 
 By default, each newly downloaded video also gets first-stage enrichment:
@@ -51,13 +67,13 @@ The public reply API can expose the total reply count while returning only a sma
 Use this when comments should be skipped for speed or because Bilibili blocks the reply API:
 
 ```powershell
-python .\download_bili_following_latest.py --only-today --skip-comments --retries 1
+python .\download_bili_following_latest.py --recent-days 7 --skip-comments --retries 1
 ```
 
-For a specific date, use:
+For a specific 7-day window ending on a date, use:
 
 ```powershell
-python .\download_bili_following_latest.py --only-today --published-date 2026-06-19 --retries 1
+python .\download_bili_following_latest.py --recent-days 7 --published-date 2026-06-19 --retries 1
 ```
 
 After the daily download finishes, run postprocessing for BVIDs from the latest download manifest:
@@ -81,7 +97,7 @@ python .\publish_transcript_docs_to_feishu.py --record-id <record_id> --update-e
 
 If a record already has a `视频口播稿` URL, update that document in place. If it does not, create a new document; `publish_transcript_docs_to_feishu.py` defaults to the wiki parent token `SvqkwYpPxinVVgk5LPtcRqxnnke`.
 
-Finally, collect comment insight for the same latest-download manifest through `sync_bilibili_comments_to_feishu.py`, which invokes the project-local `bilibili-comments` skill script. Do not add a separate manual CDP health precheck in the daily automation; let the comment skill handle CDP proxy/raw websocket fallback and report its own connection failures. If comment sync fails, classify the run as partial failure and continue reporting all completed download/postprocess/content/doc steps.
+Finally, collect comment insight for the same latest-download manifest through `sync_bilibili_comments_to_feishu.py`, which invokes the project-local `bilibili-comments` skill script. The outer daily workflow may already have run the standard browser preflight at the start of the Bilibili platform section; do not add another ad hoc CDP probe immediately around comment sync. Let the comment skill handle CDP proxy/raw websocket fallback and report its own connection failures. If comment sync fails, classify the run as partial failure and continue reporting all completed download/postprocess/content/doc steps.
 
 ```powershell
 python .\sync_bilibili_comments_to_feishu.py --latest-download-manifest --max-comment-table-rows 30 --delay-ms 5000 --reply-delay-ms 2000 --api-retries 3 --retry-delay-ms 60000 --stop-after-412 2
@@ -103,19 +119,19 @@ Postprocess policy:
 Use a smoke run only after code changes:
 
 ```powershell
-python .\download_bili_following_latest.py --only-today --max-creators 1 --max-total-videos 1 --retries 1
+python .\download_bili_following_latest.py --recent-days 7 --max-creators 1 --max-total-videos 1 --retries 1
 ```
 
 ## Behavior
 
-The script still checks each tracked creator's latest 3 Bilibili videos and skips any BVID already in the Feishu `视频` table.
+The script checks Bilibili creators where `平台=B站` and `是否持续跟踪=true`; it skips videos whose `平台=B站 + 平台视频ID=<BVID>` already exists in the Feishu `视频` table.
 
 For a new BVID:
 
 1. Download through the `bilibili-download` backend.
 2. Read compatible metadata from `<BVID>.info.json`.
-3. If `--only-today` is enabled and `发布时间` date is not the target date, record it as `skipped_not_today` in the manifest and do not write a Feishu `视频` row.
-4. If it is today's video, write local description, metrics, cover, and comments artifacts.
+3. If `--recent-days 7` is enabled and `发布时间` date is outside the rolling 7-day window, record it as `skipped_not_today` in the manifest for backward compatibility and do not write a Feishu `视频` row.
+4. If it is inside the 7-day window, write local description, metrics, cover, and comments artifacts.
 5. Write the `视频` row and include `关联博主`, local media path, metadata path, download status, description path, cover path, comments path, comment status, and fetched comment count.
 6. After video rows are created, write linked `视频数据快照` rows.
 7. Write one `爬取任务日志` row at the end.
@@ -130,9 +146,9 @@ For a new BVID:
 
 Report the latest manifest summary:
 
-- `downloaded`: new videos published on the target date and written to Feishu
-- `skipped_existing`: BVIDs already in Feishu
-- `skipped_not_today`: new/unwritten BVIDs found but published outside the target date
+- `downloaded`: new videos published inside the rolling 7-day window and written to Feishu
+- `skipped_existing`: Bilibili `平台视频ID` values already in Feishu
+- `skipped_not_today`: new/unwritten BVIDs found but published outside the rolling 7-day window; field name is kept for manifest compatibility
 - `failed`: list/download/write failures
 - `created_video_records`: Feishu `视频` rows created
 - `created_metric_snapshots`: Feishu `视频数据快照` rows created
@@ -155,9 +171,9 @@ m = max(pathlib.Path('downloads/manifests').glob('*-bili-latest-download.json'),
 man = json.loads(m.read_text(encoding='utf-8'))
 missing = [s for s in man['successes'] if not pathlib.Path(s['video_path']).exists() or not pathlib.Path(s['info_path']).exists()]
 cfg = d.load_config()
-rows = d.list_records(cfg, cfg['tables']['videos']['table_id'], ['BVID'])
-counts = collections.Counter(str(r.get('BVID') or '').strip() for r in rows if r.get('BVID'))
-print(json.dumps({'manifest': str(m), 'summary': man['summary'], 'missing_local_success_files': len(missing), 'duplicate_bvids': {k:v for k,v in counts.items() if v > 1}}, ensure_ascii=False, indent=2))
+rows = d.list_records(cfg, cfg['tables']['videos']['table_id'], ['平台','平台视频ID'])
+counts = collections.Counter(str(r.get('平台视频ID') or '').strip() for r in rows if 'B站' in str(r.get('平台') or '') and r.get('平台视频ID'))
+print(json.dumps({'manifest': str(m), 'summary': man['summary'], 'missing_local_success_files': len(missing), 'duplicate_bili_platform_video_ids': {k:v for k,v in counts.items() if v > 1}}, ensure_ascii=False, indent=2))
 '@ | python -
 ```
 

@@ -39,6 +39,25 @@ node E:\projects\codexProjects\AI博主爬取\.agents\skills\bilibili-comments\s
 
 5. Report the output path and counts: root comments, reply comments, total rows, and duplicate skips.
 
+## Chrome Plugin Producer
+
+When the user explicitly asks to avoid the shared `web-access` CDP proxy authorization layer, use the Chrome-plugin helper instead of `fetch_comments.mjs`:
+
+```js
+var { collectBiliCommentsWithChrome } = await import("file:///E:/projects/codexProjects/AI%E5%8D%9A%E4%B8%BB%E7%88%AC%E5%8F%96/.agents/skills/bilibili-comments/scripts/bilibili_chrome_comments_helper.mjs");
+var tab = await browser.tabs.new();
+var result = await collectBiliCommentsWithChrome({
+  tab,
+  videos: ["BVxxxx"],
+  outputDir: "E:/projects/codexProjects/AI博主爬取/downloads/comments-chrome",
+  maxRoot: 30,
+  includeReplies: false
+});
+await browser.tabs.finalize({ keep: [] });
+```
+
+This path calls Bilibili web APIs from inside the already logged-in Chrome page context and writes local `comments.jsonl`, `comments.json`, and `comments-manifest.json`. It does not print/export cookies and does not write Feishu by itself. Keep Feishu representative-subset sync as a separate opt-in integration step.
+
 ## Script Options
 
 - `--video <url|BV|av>`: Required. Bilibili video URL, BV id, or av id.

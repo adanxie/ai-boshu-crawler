@@ -7,6 +7,7 @@ from datetime import datetime
 from pathlib import Path
 
 import download_bili_following_latest as base
+import platform_schema as ps
 import postprocess_bili_videos as postprocess
 
 
@@ -27,7 +28,8 @@ COMMENT_TABLE_FIELDS = [
         "bidirectional": True,
         "bidirectional_link_field_name": "评论明细",
     },
-    {"type": "text", "name": "BVID"},
+    ps.PLATFORM_FIELD_SPEC_SINGLE,
+    ps.VIDEO_PLATFORM_ID_FIELD_SPEC,
     {"type": "number", "name": "评论层级", "style": {"type": "plain", "precision": 0}},
     {"type": "text", "name": "父评论ID"},
     {"type": "text", "name": "根评论ID"},
@@ -86,7 +88,7 @@ CONTENT_VIEW_VISIBLE_FIELDS = [
     "已抓评论数",
     "评论采集时间",
     "评论抓取状态",
-    "BVID",
+    "平台视频ID",
 ]
 
 PAIN_KEYWORDS = [
@@ -344,15 +346,12 @@ def list_filtered_records(config, table_id, fields, filter_json=None):
 
 
 def list_existing_comment_ids(config, table_id, bvid=None):
-    fields = ["评论ID"]
-    filter_json = None
-    if bvid:
-        fields.append("BVID")
-        filter_json = {"logic": "and", "conditions": [["BVID", "==", bvid]]}
-    rows = list_filtered_records(config, table_id, fields, filter_json=filter_json)
+    fields = ["评论ID", "平台", "平台视频ID"]
+    rows = list_filtered_records(config, table_id, fields)
     ids = set()
     for row in rows:
-        if bvid and str(row.get("BVID") or "").strip() != bvid:
+        row_video_id = ps.video_platform_id(row)
+        if bvid and row_video_id != bvid:
             continue
         comment_id = str(row.get("评论ID") or "").strip()
         if comment_id:
@@ -361,16 +360,13 @@ def list_existing_comment_ids(config, table_id, bvid=None):
 
 
 def list_existing_comment_keys(config, table_id, bvid=None):
-    fields = ["评论ID", "评论内容"]
-    filter_json = None
-    if bvid:
-        fields.append("BVID")
-        filter_json = {"logic": "and", "conditions": [["BVID", "==", bvid]]}
-    rows = list_filtered_records(config, table_id, fields, filter_json=filter_json)
+    fields = ["评论ID", "评论内容", "平台", "平台视频ID"]
+    rows = list_filtered_records(config, table_id, fields)
     ids = set()
     text_keys = set()
     for row in rows:
-        if bvid and str(row.get("BVID") or "").strip() != bvid:
+        row_video_id = ps.video_platform_id(row)
+        if bvid and row_video_id != bvid:
             continue
         comment_id = str(row.get("评论ID") or "").strip()
         if comment_id:
@@ -398,11 +394,13 @@ def load_video_rows(config, bvid=None, limit=None, offset=0, only_failed=False, 
     rows = base.list_records(
         config,
         config["tables"]["videos"]["table_id"],
-        ["视频标题", "BVID", "视频链接", "评论抓取状态", "已抓评论数"],
+        ["视频标题", "平台", "平台视频ID", "视频链接", "评论抓取状态", "已抓评论数"],
     )
     out = []
     for row in rows:
-        row_bvid = str(row.get("BVID") or "").strip()
+        if not ps.has_platform(row.get("平台"), ps.PLATFORM_BILI):
+            continue
+        row_bvid = ps.video_platform_id(row)
         if not row_bvid:
             continue
         if bvid and row_bvid != bvid:
@@ -693,10 +691,12 @@ def select_representative_comments(comments, limit):
 
 def comment_to_row(comment, video_record_id, captured_at):
     labels = label_comment(comment)
+    bvid = str(comment.get("bvid") or "")
     return [
         str(comment.get("comment_id") or ""),
         [{"id": video_record_id}],
-        str(comment.get("bvid") or ""),
+        ps.PLATFORM_BILI,
+        bvid,
         int(comment.get("level") or 0),
         str(comment.get("parent_comment_id") or "0"),
         str(comment.get("root_comment_id") or ""),
@@ -741,7 +741,7 @@ def batch_create_records(config, table_id, fields, rows):
 
 
 def sync_one_video(config, comments_table_id, row, args):
-    bvid = str(row.get("BVID") or "").strip()
+    bvid = ps.video_platform_id(row)
     video = bvid
     video_record_id = row["_record_id"]
     out_dir = COMMENTS_ROOT / bvid
@@ -764,7 +764,7 @@ def sync_one_video(config, comments_table_id, row, args):
 
 
 def write_comments_for_video(config, comments_table_id, row, output_path, captured_at, args, stats):
-    bvid = str(row.get("BVID") or "").strip()
+    bvid = ps.video_platform_id(row)
     video_record_id = row["_record_id"]
     comments = read_jsonl(output_path)
     existing_ids, existing_text_keys = list_existing_comment_keys(config, comments_table_id, bvid=bvid)
@@ -816,7 +816,7 @@ def sync_video_batch(config, comments_table_id, rows, args):
     jobs = []
     by_bvid = {}
     for row in rows:
-        bvid = str(row.get("BVID") or "").strip()
+        bvid = ps.video_platform_id(row)
         if not bvid:
             continue
         out_dir = COMMENTS_ROOT / bvid
@@ -872,9 +872,9 @@ def sync_video_batch(config, comments_table_id, rows, args):
 
 def main():
     parser = argparse.ArgumentParser()
-    parser.add_argument("--bvid", help="Only sync one BVID.")
-    parser.add_argument("--download-manifest", help="Only sync BVIDs in this bili-latest-download manifest.")
-    parser.add_argument("--latest-download-manifest", action="store_true", help="Only sync BVIDs in the latest bili-latest-download manifest.")
+    parser.add_argument("--bvid", help="Compatibility alias: only sync one Bilibili platform video ID.")
+    parser.add_argument("--download-manifest", help="Only sync Bilibili platform video IDs in this bili-latest-download manifest.")
+    parser.add_argument("--latest-download-manifest", action="store_true", help="Only sync Bilibili platform video IDs in the latest bili-latest-download manifest.")
     parser.add_argument("--max-videos", type=int, help="Limit videos processed in this run.")
     parser.add_argument("--offset", type=int, default=0, help="Skip this many video rows before applying --max-videos.")
     parser.add_argument("--only-failed", action="store_true", help="Only retry videos whose comment status is 失败.")
@@ -937,7 +937,7 @@ def main():
                 print(f"  {result['bvid']}: fetched={result['fetched_rows']} new={result['new_rows']}")
             for failure in failures:
                 manifest["failures"].append(failure)
-                row = next((candidate for candidate in rows if candidate.get("BVID") == failure.get("bvid")), None)
+                row = next((candidate for candidate in rows if ps.video_platform_id(candidate) == failure.get("bvid")), None)
                 if not args.dry_run and row and row.get("_record_id"):
                     try:
                         postprocess.update_video_record(
@@ -950,13 +950,13 @@ def main():
                 print(f"  {failure.get('bvid')}: failed={failure.get('error')}")
         except Exception as exc:
             for row in rows:
-                failure = {"bvid": row.get("BVID"), "record_id": row.get("_record_id"), "error": str(exc)[-2000:]}
+                failure = {"bvid": ps.video_platform_id(row), "record_id": row.get("_record_id"), "error": str(exc)[-2000:]}
                 manifest["failures"].append(failure)
-                print(f"  {row.get('BVID')}: failed={str(exc).splitlines()[-1] if str(exc).splitlines() else exc}")
+                print(f"  {ps.video_platform_id(row)}: failed={str(exc).splitlines()[-1] if str(exc).splitlines() else exc}")
         rows = []
 
     for row in rows:
-        bvid = str(row.get("BVID") or "").strip()
+        bvid = ps.video_platform_id(row)
         print(f"[comments] {bvid} {row.get('视频标题') or ''}")
         try:
             result = sync_one_video(config, comments_table_id, row, args)

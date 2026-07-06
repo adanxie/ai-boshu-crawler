@@ -9,6 +9,7 @@ from datetime import datetime
 from pathlib import Path
 
 import download_bili_following_latest as bili
+import platform_schema as ps
 
 
 if hasattr(sys.stdout, "reconfigure"):
@@ -32,7 +33,6 @@ VIDEO_FIELDS = [
     "视频标题",
     "平台",
     "平台视频ID",
-    "BVID",
     "视频链接",
     "关联博主",
     "发布时间",
@@ -114,18 +114,21 @@ def cell_has_platform(value, platform):
     if platform == "all":
         return True
     if isinstance(value, list):
-        return platform in [str(item) for item in value if item]
+        for item in value:
+            if isinstance(item, dict):
+                text = item.get("text") or item.get("name") or item.get("value")
+            else:
+                text = item
+            if str(text or "").strip() == platform:
+                return True
+        return False
     return str(value or "").strip() == platform
 
 
 def infer_platform(row):
-    platform = row.get("平台")
-    if isinstance(platform, list) and platform:
-        return str(platform[0])
+    platform = ps.first_platform(row.get("平台"))
     if platform:
-        return str(platform)
-    if row.get("BVID"):
-        return "B站"
+        return platform
     if row.get("平台视频ID"):
         return "抖音"
     return ""
@@ -263,7 +266,6 @@ def load_curation_file(path):
 def curation_for_row(curations, row):
     keys = [
         row.get("_record_id"),
-        row.get("BVID"),
         row.get("平台视频ID"),
         row.get("视频标题"),
     ]
@@ -358,7 +360,7 @@ def doc_title(row, creators_by_record_id):
     platform = infer_platform(row) or "视频"
     creator = creator_names(row, creators_by_record_id)
     title = str(row.get("视频标题") or "").strip()
-    video_id = str(row.get("BVID") or row.get("平台视频ID") or "").strip()
+    video_id = str(row.get("平台视频ID") or "").strip()
     parts = [platform]
     if creator:
         parts.append(creator)
@@ -383,7 +385,7 @@ def build_doc_xml(
     title = doc_title(row, creators_by_record_id)
     platform = infer_platform(row)
     creator = creator_names(row, creators_by_record_id)
-    video_id = row.get("BVID") or row.get("平台视频ID") or ""
+    video_id = row.get("平台视频ID") or ""
     video_url = xml_url(row.get("视频链接"))
     paragraphs = clean_transcript_paragraphs(transcript_text)
     agent_assisted = bool(curation.get("readable_sections"))
@@ -724,14 +726,14 @@ def process_row(config, row, creators_by_record_id, curations, args):
 def parse_args():
     parser = argparse.ArgumentParser(description="Create Feishu docs for local video transcripts and write document URLs back to the video table.")
     parser.add_argument("--record-id", help="Only process one Feishu video record.")
-    parser.add_argument("--platform", choices=["B站", "抖音", "all"], default="all", help="Filter records by platform. Default: all.")
+    parser.add_argument("--platform", choices=["B站", "抖音", "小红书", "all"], default="all", help="Filter records by platform. Default: all.")
     parser.add_argument("--all", action="store_true", help="Process every matching historical video record. Without this, default is one record.")
     parser.add_argument("--max-records", type=int, help="Maximum records to process. Default: 1 unless --record-id is set.")
     parser.add_argument("--dry-run", action="store_true", help="Preview selected records without creating docs or writing Base.")
     parser.add_argument("--overwrite", action="store_true", help=f"Overwrite existing {TRANSCRIPT_FIELD} URLs. Default skips non-empty values.")
     parser.add_argument("--update-existing", action="store_true", help="Update the existing Feishu doc URL in place instead of creating a duplicate.")
     parser.add_argument("--existing-only", action="store_true", help=f"Only process records with an existing {TRANSCRIPT_FIELD} URL; never create new docs.")
-    parser.add_argument("--curation-file", help="Optional JSON mapping record IDs/BVIDs to agent-readable sections and quality notes.")
+    parser.add_argument("--curation-file", help="Optional JSON mapping record IDs/platform video IDs to agent-readable sections and quality notes.")
     parser.add_argument("--parent-token", help="Optional Feishu folder/wiki parent token for created docs.")
     parser.add_argument("--parent-position", help="Optional parent position such as my_library.")
     parser.add_argument("--manifest-output", help="Optional manifest output path.")

@@ -1,67 +1,105 @@
 ---
 name: xiaohongshu-home-video-download
-description: Download the latest video note from a Xiaohongshu profile, save media files, and write a sanitized note snapshot.
+description: Download the latest one or three video notes from a Xiaohongshu user profile into this project's downloads/xiaohongshu artifact shape. Use when the user provides a 小红书/Xiaohongshu user homepage and wants the newest video note(s), local media, note snapshot, resource metadata, and a project-compatible latest-download manifest.
 ---
 
 # Xiaohongshu Home Video Download
 
-Use this skill when the user gives a Xiaohongshu profile URL or user id and wants the newest video note downloaded, including a data snapshot with title, content, tags, metrics, and local media paths.
+This is the merged Xiaohongshu profile-video skill for `AI博主爬取`.
+
+It combines the two lower-level abilities:
+
+- `xhs-video-links`: open the logged-in Chrome/CDP profile page and extract current `/explore/` note links.
+- `xhs-video-resource-download`: pass each note URL to `JoeanAmier/XHS-Downloader`, verify MP4 output, extract audio, probe metadata, hash media, and write a resource manifest.
+
+## Use This Skill For
+
+- Input: a Xiaohongshu user profile URL, for example `https://www.xiaohongshu.com/user/profile/<user_id>`.
+- Output: the latest `1` or `3` video notes in the project format under `downloads/xiaohongshu/<creator_key>/<note_id>/`.
+- Project integration: a `downloads/manifests/*-xiaohongshu-latest-download.json` file whose `successes[]` entries are consumable by `sync_xiaohongshu_to_feishu.py` and `postprocess_platform_videos.py`.
 
 ## Preconditions
 
-- Run `opencli doctor -v` first when the environment has not been checked in the current session.
-- The Xiaohongshu OpenCLI adapter must be available: `opencli xiaohongshu user`, `opencli xiaohongshu note`, and `opencli xiaohongshu download`.
-- A profile listing must return a signed note URL. Do not print or persist raw `xsec_token`; pass it only as a command argument.
-- If the profile page shows `Security Verification` or `Request too frequent`, pause and let the user wait or solve the verification before retrying. The profile adapter can return `Malformed Xiaohongshu user snapshot: user store was not found` in this state.
+- Chrome with the user's Xiaohongshu login state should be running with DevTools on port `9222`.
+- `uv`, `ffmpeg`, and `ffprobe` must be available in `PATH`.
+- `JoeanAmier/XHS-Downloader` must be available at the default `E:\projects\codexProjects\test\XHS-Downloader`, or pass `--downloader-dir`.
+- Do not print, export, or persist cookies or raw `xsec_token` values. The skill passes current note URLs to the downloader in memory; manifests remove `xsec_token`.
 
-## Quick Command
+Stop after a security verification, request-frequency prompt, or repeated no-MP4 result. Do not retry-loop against Xiaohongshu.
 
-```powershell
-node ".agents\skills\xiaohongshu-home-video-download\scripts\download-home-video.mjs" "https://www.xiaohongshu.com/user/profile/USER_ID" --output ".tmp\xhs-download"
-```
+## Quick Commands
 
-To download comments after the video and snapshot:
+Download the latest video from one profile:
 
 ```powershell
-node ".agents\skills\xiaohongshu-home-video-download\scripts\download-home-video.mjs" "https://www.xiaohongshu.com/user/profile/USER_ID" --output ".tmp\xhs-download" --include-comments
+python .agents\skills\xiaohongshu-home-video-download\scripts\download_home_videos.py "https://www.xiaohongshu.com/user/profile/USER_ID" --count 1
 ```
 
-## Options
+Download the latest three videos:
 
-- `--output <dir>`: output root, default `.tmp/xhs-download`.
-- `--index <n>`: select the nth video after sorting, default `1`.
-- `--limit <n>`: number of profile notes to inspect, default `20`.
-- `--profile-order`: use the raw profile order. By default the script sorts video notes by the timestamp inferred from the note id, so pinned older videos do not count as latest.
-- `--include-comments`: after media download, invoke the companion comments skill script.
-- `--skip-download`: write the note snapshot without downloading media; use only for validation.
+```powershell
+python .agents\skills\xiaohongshu-home-video-download\scripts\download_home_videos.py "https://www.xiaohongshu.com/user/profile/USER_ID" --count 3
+```
 
-## Workflow
+Dry-run selection and write snapshots only:
 
-1. Verify OpenCLI health with `opencli doctor -v` if needed.
-2. Run `opencli xiaohongshu user <profile-url-or-user-id> --limit <n> -f json`.
-3. Pick notes whose `type` is `video`.
-4. By default, sort video notes by the timestamp inferred from the first 8 hex characters of the note id, descending. This avoids treating pinned older videos as the latest note.
-5. If `--profile-order` is set, keep the raw profile order instead.
-6. Run `opencli xiaohongshu download <signed-note-url> --output <output-root> -f json`.
-7. Run `opencli xiaohongshu note <signed-note-url> -f json`.
-8. Write `<output-root>/<note-id>/note-snapshot.json` with sanitized note URL, title, content, author, tags, metrics, local file list, selection strategy, inferred creation time, and candidate ranking.
-9. If `--include-comments` is set, call the companion `xiaohongshu-video-comments-download` script with the same signed note URL.
+```powershell
+python .agents\skills\xiaohongshu-home-video-download\scripts\download_home_videos.py "https://www.xiaohongshu.com/user/profile/USER_ID" --count 3 --skip-download
+```
 
-## Expected Output
+Compatibility wrapper used by `download_xiaohongshu_latest.py`:
 
-For note `6468db81000000001300f058` under the default output root:
+```powershell
+node .agents\skills\xiaohongshu-home-video-download\scripts\download-home-video.mjs "https://www.xiaohongshu.com/user/profile/USER_ID" --output "downloads\xiaohongshu\xhs_USER_ID" --index 1 --limit 20
+```
+
+## Selection Rules
+
+- The default selection strategy is `note_id_timestamp_desc`, inferred from the first 8 hex characters of each note id. This avoids treating pinned older notes as the newest video.
+- Pass `--profile-order` only when the user explicitly wants the raw visible profile order.
+- The script inspects `--profile-limit` notes, defaults to `20`, but by default it only attempts the newest `--count` selected candidates.
+- If a selected note produces no usable MP4, it is recorded in `failures[]`. Pass `--fill-count` only when the desired meaning is "download N successful videos, filling from later candidates after failures."
+
+## Outputs
+
+Each downloaded note folder is:
 
 ```text
-.tmp/xhs-download/6468db81000000001300f058/
-  6468db81000000001300f058_1.mp4
-  6468db81000000001300f058_2.jpg
+downloads/xiaohongshu/<creator_key>/<note_id>/
+  video.mp4
+  audio.m4a
+  metadata.json
+  xhs_detail.json
+  ffprobe.json
+  manifest.json
+  hashes.sha256
+  note-content.txt
   note-snapshot.json
+  source_download/
 ```
 
-If comments are included, the folder also contains `comments.json`, `comments-full.json`, and optional `comment-images/`.
+The top-level latest-download manifest contains:
+
+- `platform: "xiaohongshu"`
+- `successes[]`: project-compatible entries with `creator`, `note_id`, `note_url`, `note_dir`, `snapshot_file`, `content_path`, `video_path`, `metadata_path`, `resource_pack_manifest`, `inferred_created_at`, and selection metadata.
+- `would_download[]`: same shape for `--skip-download`.
+- `failures[]`: bounded errors with sanitized URLs and manifest paths.
+- `summary`: `downloaded`, `would_download`, `failed`, `dry_run`.
+
+After a successful run, use:
+
+```powershell
+python .\sync_xiaohongshu_to_feishu.py --manifest .\downloads\manifests\YYYYMMDD-HHMMSS-xiaohongshu-latest-download.json --dry-run
+```
+
+Then postprocess already-synced videos through:
+
+```powershell
+python .\postprocess_platform_videos.py --platform 小红书 --latest-xiaohongshu-download-manifest --max-videos 1
+```
 
 ## Notes
 
-- `opencli xiaohongshu download` needs the signed note URL from the profile result or an `xhslink` short URL. A bare note id is usually not enough for media download.
-- Xiaohongshu profile order may put pinned notes first. Treat "latest" as newest inferred note creation time unless the user explicitly asks for the first profile item.
-- Keep comments as a separate concern unless the user asks for them or passes `--include-comments`; this keeps the fast media path independent from the browser-driven full-comment path.
+- `note-snapshot.json` contains the note caption/body text from Xiaohongshu metadata. It is not a speech-to-text transcript.
+- Full comments are intentionally outside this merged fast media path. Keep comments as a separate stage unless the user explicitly asks for them.
+- Use English quotes in PowerShell commands. Chinese smart quotes can break argument parsing.

@@ -1,0 +1,3 @@
+display_name: Single Video To Feishu
+short_description: Add one video URL to Feishu 视频表 and complete postprocess/doc follow-up.
+default_prompt: Add this single video URL to the Feishu 视频 table, run postprocess/enrichment, use video-transcript-doc-writer for curation JSON, publish the transcript doc, and verify the row.

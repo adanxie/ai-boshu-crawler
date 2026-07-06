@@ -1,0 +1,51 @@
+---
+name: chrome-daily-update-check
+description: Run the AI blogger crawler daily update check for Bilibili, Douyin, and Xiaohongshu with Chrome producers where still active and the merged Xiaohongshu profile-video skill for XHS downloads. Use when the user asks to run daily updates, 日更检查, 今日增量, or cross-platform crawler checks while keeping Feishu writes under the configured user profile.
+---
+
+# Chrome Daily Update Check
+
+Use this skill only in `E:\projects\codexProjects\AI博主爬取`.
+
+This is the top-level daily orchestration skill. It does not replace the platform scripts. It coordinates active browser producer helpers where applicable, then hands off to the existing download, Feishu sync, postprocess, transcript-doc, and verification scripts.
+
+## Required Context
+
+- Load the bundled `chrome:control-chrome` skill before controlling Chrome.
+- Load `video-transcript-doc-writer` before generating any transcript curation JSON.
+- Read `references/runbook.md` before running a full daily workflow or changing this orchestration.
+
+## Hard Rules
+
+- Use the Codex Chrome plugin for active browser producer steps. Do not use `web-access` CDP proxy or manual CDP prechecks for those producer steps.
+- For Xiaohongshu video downloads, use `download_xiaohongshu_latest.py` with the active merged `xiaohongshu-home-video-download` skill by default. Do not use the old `collectXiaohongshuChromeVideoManifest` / `--external-browser-manifest` path unless explicitly debugging the legacy Chrome-helper flow.
+- Keep Bilibili, Douyin, and Xiaohongshu portions isolated: separate manifests, output roots, command runs, and report sections.
+- Keep Feishu writes under the configured user profile; the project scripts use `--as user`.
+- Do not print, export, persist, or report cookies, raw `xsec_token`, signed note URLs, signed media URLs, request headers, or other session secrets.
+- Treat Chrome producer manifests as local short-lived download inputs. Report manifest paths and counts, not signed URL internals.
+- Do not run full Douyin or Xiaohongshu comment crawling in the daily flow unless the user explicitly requests it.
+- Xiaohongshu comments are not part of the default daily path. The old `xiaohongshu-video-comments-download` skill is under `.agents/skills/废弃/`; do not call it from daily automation unless the user explicitly asks and the comment skill has first been restored or replaced.
+- If Bilibili comment sync fails, report it as non-blocking and keep earlier Bilibili outputs.
+
+## Platform Producers
+
+Use the existing project-local helpers:
+
+- Bilibili latest videos: `.agents/skills/bili-daily-update-check/scripts/bilibili_chrome_latest_helper.mjs`
+- Bilibili comments: `.agents/skills/bilibili-comments/scripts/bilibili_chrome_comments_helper.mjs`
+- Douyin latest videos: `.agents/skills/douyin-chrome-browser-manifest/scripts/douyin_chrome_manifest_helpers.mjs`
+- Xiaohongshu latest video notes: `download_xiaohongshu_latest.py` -> `.agents/skills/xiaohongshu-home-video-download/scripts/download-home-video.mjs` -> `download_home_videos.py`, which combines `xhs-video-links` and `xhs-video-resource-download`.
+
+## Execution Shape
+
+1. Generate a creator input JSON under `downloads/manifests/`.
+2. Use Chrome plugin + `node_repl` to write platform Chrome manifests.
+3. Run Bilibili and Douyin Python scripts with their Chrome manifests; run Xiaohongshu through `download_xiaohongshu_latest.py` without `--external-browser-manifest` by default.
+4. For newly transcribed videos, read `speech-clean.txt` yourself before writing `内容摘要` and `关键要点`.
+5. Use `video-transcript-doc-writer` to create curation JSON when producing readable transcript documents.
+6. Verify manifests, local files, duplicate `平台视频ID`, and task-log rows.
+7. Report in Chinese with platform-isolated counts and manifest paths.
+
+## Runbook
+
+See `references/runbook.md` for the exact commands, REPL snippets, comment-sync helper, and verification checklist.

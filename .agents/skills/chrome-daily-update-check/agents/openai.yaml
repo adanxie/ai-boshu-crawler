@@ -1,0 +1,4 @@
+interface:
+  display_name: "Chrome Daily Update Check"
+  short_description: "用 Chrome 插件跑三平台日更总控流程"
+  default_prompt: "Use $chrome-daily-update-check to run today's Bilibili, Douyin, and Xiaohongshu daily update check through the Chrome plugin."

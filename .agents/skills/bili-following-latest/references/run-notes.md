@@ -50,7 +50,7 @@ Reason: `yt-dlp` metadata extraction hit HTTP 412, API fallback ran, but Bilibil
 Verification from that run:
 
 - Every success entry had a local mp4 and compatible info JSON.
-- Feishu 视频 table had no duplicate BVIDs.
+- Feishu 视频 table had no duplicate `平台=B站 + 平台视频ID` keys.
 - Latest 爬取任务日志 row recorded 成功数量=69, 失败数量=1, 状态=部分失败.
 
 ## Current Hard Boundaries

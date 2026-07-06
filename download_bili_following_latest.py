@@ -10,8 +10,10 @@ import time
 import urllib.error
 import urllib.parse
 import urllib.request
-from datetime import datetime
+from datetime import datetime, timedelta
 from pathlib import Path
+
+import platform_schema as ps
 
 
 ROOT = Path(__file__).resolve().parent
@@ -147,6 +149,7 @@ def ensure_video_fields(config):
             "options": [
                 {"name": "B站", "hue": "Blue"},
                 {"name": "抖音", "hue": "Orange"},
+                {"name": "小红书", "hue": "Carmine"},
             ],
         },
         "平台视频ID": {"type": "text", "name": "平台视频ID"},
@@ -244,21 +247,30 @@ def list_records(config, table_id, fields):
 
 def load_creators(config, max_creators=None):
     table_id = config["tables"]["creators"]["table_id"]
+    available = field_names(config, table_id)
+    desired = [
+        "博主名称",
+        "平台",
+        "平台用户ID",
+        "主页链接",
+        "是否持续跟踪",
+    ]
     rows = list_records(
         config,
         table_id,
-        ["博主名称", "B站MID", "主页链接", "是否持续跟踪"],
+        [field for field in desired if field in available],
     )
     creators = []
     for row in rows:
-        if row.get("是否持续跟踪") is not True:
+        if not ps.has_platform(row.get("平台"), ps.PLATFORM_BILI):
             continue
-        mid = str(row.get("B站MID") or "").strip()
-        url = str(row.get("主页链接") or "").strip()
+        if not ps.creator_tracking_enabled(row, ps.PLATFORM_BILI):
+            continue
+        mid = ps.creator_platform_id(row, ps.PLATFORM_BILI)
+        url = ps.creator_home_url(row, ps.PLATFORM_BILI)
         name = str(row.get("博主名称") or "").strip()
         if not mid:
-            match = re.search(r"space\.bilibili\.com/(\d+)", url)
-            mid = match.group(1) if match else ""
+            mid = ps.infer_bili_mid(url)
         if not mid:
             print(f"Skip creator without MID: {name}")
             continue
@@ -277,8 +289,15 @@ def load_creators(config, max_creators=None):
 
 def existing_bvids(config):
     table_id = config["tables"]["videos"]["table_id"]
-    rows = list_records(config, table_id, ["BVID"])
-    return {str(row.get("BVID") or "").strip() for row in rows if row.get("BVID")}
+    available = field_names(config, table_id)
+    desired = [field for field in ["平台", "平台视频ID"] if field in available]
+    rows = list_records(config, table_id, desired)
+    ids = set()
+    for row in rows:
+        platform_id = ps.video_platform_id(row)
+        if platform_id and ps.has_platform(row.get("平台"), ps.PLATFORM_BILI):
+            ids.add(platform_id)
+    return ids
 
 
 def ytdlp_json_lines(args, timeout=60):
@@ -792,11 +811,105 @@ def date_part(value):
     return str(value or "").split(" ", 1)[0] if value else None
 
 
+def parse_iso_date(value, *, option_name):
+    try:
+        return datetime.strptime(value, "%Y-%m-%d").date()
+    except ValueError as exc:
+        raise ValueError(f"{option_name} must be YYYY-MM-DD, got {value!r}") from exc
+
+
+def publish_date_in_window(value, start_date, end_date):
+    part = date_part(value)
+    if not part:
+        return False
+    try:
+        published = parse_iso_date(part, option_name="published date")
+    except ValueError:
+        return False
+    return start_date <= published <= end_date
+
+
+def date_window_label(start_date, end_date):
+    if start_date == end_date:
+        return str(end_date)
+    return f"{start_date}..{end_date}"
+
+
 def write_manifest(path, manifest):
     tmp = path.with_suffix(".tmp")
     with tmp.open("w", encoding="utf-8") as f:
         json.dump(manifest, f, ensure_ascii=False, indent=2)
     tmp.replace(path)
+
+
+def load_json(path):
+    return json.loads(Path(path).read_text(encoding="utf-8"))
+
+
+def compact_match_key(value):
+    return re.sub(r"\s+", "", str(value or "").strip()).lower()
+
+
+def creator_match_keys(creator):
+    keys = {
+        compact_match_key(creator.get("name")),
+        compact_match_key(creator.get("mid")),
+        compact_match_key(creator.get("record_id")),
+        compact_match_key(creator.get("space_url")),
+        compact_match_key(creator.get("key")),
+    }
+    return {key for key in keys if key}
+
+
+def extract_bvid(value):
+    match = re.search(r"(BV[0-9A-Za-z]{10})", str(value or ""))
+    return match.group(1) if match else ""
+
+
+def normalize_external_bili_video(item):
+    if not isinstance(item, dict):
+        raise RuntimeError("external Bilibili video item must be an object")
+    bvid = str(item.get("bvid") or item.get("platform_video_id") or extract_bvid(item.get("url") or item.get("video_url"))).strip()
+    if not bvid:
+        raise RuntimeError(f"external Bilibili video has no bvid: {json.dumps(item, ensure_ascii=False)[:500]}")
+    url = str(item.get("url") or item.get("video_url") or f"https://www.bilibili.com/video/{bvid}/").strip()
+    return {
+        "bvid": bvid,
+        "url": url,
+        "title": item.get("title") or "",
+        "source": item.get("source") or "external_browser_manifest",
+    }
+
+
+def load_external_browser_manifest(path, creators, limit):
+    if not path:
+        return None
+    payload = load_json(path)
+    entries = payload.get("parsed") or payload.get("creators") or payload.get("results") or []
+    if not isinstance(entries, list):
+        raise RuntimeError("--external-browser-manifest must contain a parsed/creators/results list")
+    by_key = {}
+    for creator in creators:
+        for key in creator_match_keys(creator):
+            by_key[key] = creator
+    resolved = {}
+    unmatched = []
+    for entry in entries:
+        if not isinstance(entry, dict):
+            continue
+        creator_payload = entry.get("creator") or entry.get("creator_config") or entry
+        candidate_keys = creator_match_keys(creator_payload)
+        creator = next((by_key[key] for key in candidate_keys if key in by_key), None)
+        if not creator:
+            unmatched.append(creator_payload.get("name") or creator_payload.get("mid") or creator_payload.get("space_url") or "<unknown>")
+            continue
+        videos = entry.get("selected") or entry.get("videos") or entry.get("candidates") or []
+        if isinstance(videos, dict):
+            videos = [videos]
+        resolved[creator["mid"]] = [normalize_external_bili_video(item) for item in videos[:limit]]
+    if unmatched:
+        print(f"[external-browser] ignored unmatched Bilibili creators: {', '.join(map(str, unmatched[:5]))}")
+    return resolved
 
 
 def batch_create_video_records(config, rows):
@@ -807,7 +920,6 @@ def batch_create_video_records(config, rows):
         "视频标题",
         "平台",
         "平台视频ID",
-        "BVID",
         "AID",
         "视频链接",
         "关联博主",
@@ -889,7 +1001,7 @@ def batch_create_metric_snapshots(config, items):
                 metrics.get("评论数"),
                 metrics.get("弹幕数"),
                 metrics.get("粉丝数快照"),
-                f"BVID={item.get('bvid')}; {metrics.get('备注') or ''}; local={item.get('metrics_path')}",
+                f"平台视频ID={item.get('bvid')}; {metrics.get('备注') or ''}; local={item.get('metrics_path')}",
             ]
         )
     if not rows:
@@ -1026,7 +1138,8 @@ def enrich_existing_videos(config, manifest, *, comment_limit, skip_comments, ma
         table_id,
         [
             "视频标题",
-            "BVID",
+            "平台",
+            "平台视频ID",
             "视频文件路径",
             "元数据文件路径",
             "视频文案路径",
@@ -1042,7 +1155,9 @@ def enrich_existing_videos(config, manifest, *, comment_limit, skip_comments, ma
     for row in rows:
         if max_existing_videos is not None and processed >= max_existing_videos:
             break
-        bvid = str(row.get("BVID") or "").strip()
+        if not ps.has_platform(row.get("平台"), ps.PLATFORM_BILI):
+            continue
+        bvid = str(row.get("平台视频ID") or "").strip()
         info_raw = str(row.get("元数据文件路径") or "").strip()
         if not bvid or not info_raw:
             continue
@@ -1148,18 +1263,37 @@ def main():
     parser.add_argument(
         "--only-today",
         action="store_true",
-        help="Only write videos whose metadata publish date is today; older new BVIDs are skipped after metadata is read.",
+        help="Compatibility alias for --recent-days 1. Only write videos whose metadata publish date is the target date.",
+    )
+    parser.add_argument(
+        "--recent-days",
+        type=int,
+        default=None,
+        help="Only write videos whose metadata publish date is within the last N days ending at --published-date or today. Example: --recent-days 7.",
     )
     parser.add_argument(
         "--published-date",
         default=None,
-        help="Date used with --only-today, in YYYY-MM-DD. Defaults to today's local date.",
+        help="End date used with --only-today or --recent-days, in YYYY-MM-DD. Defaults to today's local date.",
+    )
+    parser.add_argument(
+        "--external-browser-manifest",
+        default=None,
+        help="Optional JSON produced by a Chrome plugin browser producer. Matched creators skip the internal latest-video listing step.",
     )
     args = parser.parse_args()
 
     run_started_perf = time.perf_counter()
     started_at = now_str()
-    target_date = args.published_date or datetime.now().strftime("%Y-%m-%d")
+    recent_days = args.recent_days
+    if args.only_today and recent_days is None:
+        recent_days = 1
+    if recent_days is not None and recent_days < 1:
+        raise ValueError("--recent-days must be >= 1")
+    target_end_date = parse_iso_date(args.published_date, option_name="--published-date") if args.published_date else datetime.now().date()
+    target_start_date = target_end_date - timedelta(days=recent_days - 1) if recent_days else None
+    target_date = str(target_end_date)
+    target_window = date_window_label(target_start_date, target_end_date) if recent_days else None
     ensure_dirs()
     config = load_config()
     manifest_path = MANIFEST_ROOT / f"{ts_slug()}-bili-latest-download.json"
@@ -1175,8 +1309,13 @@ def main():
         "created_record_ids": [],
         "created_snapshot_record_ids": [],
         "only_today": args.only_today,
-        "target_date": target_date if args.only_today else None,
+        "recent_days": recent_days,
+        "target_date": target_date if recent_days else None,
+        "date_window_start": str(target_start_date) if target_start_date else None,
+        "date_window_end": str(target_end_date) if recent_days else None,
+        "date_window": target_window,
         "comment_limit": 0 if args.skip_comments else args.comment_limit,
+        "external_browser_manifest": str(Path(args.external_browser_manifest).resolve()) if args.external_browser_manifest else None,
         "manifest_path": str(manifest_path),
         "enriched_existing": [],
         "timings": {
@@ -1236,8 +1375,12 @@ def main():
 
     creators = load_creators(config, args.max_creators)
     existing = existing_bvids(config)
+    external_browser_results = load_external_browser_manifest(args.external_browser_manifest, creators, args.videos_per_creator)
     manifest["creator_count"] = len(creators)
-    print(f"Loaded {len(creators)} tracked creators, {len(existing)} existing BVIDs in Feishu.")
+    manifest["external_browser_creator_count"] = len(external_browser_results or {})
+    print(f"Loaded {len(creators)} tracked creators, {len(existing)} existing Bilibili platform video IDs in Feishu.")
+    if external_browser_results is not None:
+        print(f"Loaded external Chrome browser Bilibili results for {len(external_browser_results)} creators.")
 
     rows_to_create = []
     pending_writes = []
@@ -1248,7 +1391,14 @@ def main():
         manifest["creators"].append(creator_result)
         list_started = time.perf_counter()
         try:
-            videos, stderr = fetch_latest_entries(creator, args.videos_per_creator)
+            if external_browser_results is not None and creator["mid"] in external_browser_results:
+                videos = external_browser_results[creator["mid"]]
+                stderr = ""
+                creator_result["list_source"] = "external_browser_manifest"
+                print(f"  using external Chrome browser manifest videos={len(videos)}")
+            else:
+                videos, stderr = fetch_latest_entries(creator, args.videos_per_creator)
+                creator_result["list_source"] = "internal"
             if stderr.strip():
                 creator_result["list_warnings"] = stderr.strip()[-1000:]
         except Exception as exc:
@@ -1276,7 +1426,7 @@ def main():
             try:
                 preflight_info = None
                 preflight_payload = None
-                if args.only_today:
+                if recent_days:
                     metadata_started = time.perf_counter()
                     try:
                         preflight_payload = fetch_video_metadata(video)
@@ -1290,13 +1440,16 @@ def main():
                         add_phase_seconds(manifest, "metadata", time.perf_counter() - metadata_started)
 
                     if preflight_info and preflight_info.get("published"):
-                        if date_part(preflight_info["published"]) != target_date:
+                        if not publish_date_in_window(preflight_info["published"], target_start_date, target_end_date):
                             skip = {
                                 "creator": creator["name"],
                                 "mid": creator["mid"],
                                 "bvid": bvid,
                                 "published": preflight_info["published"],
                                 "target_date": target_date,
+                                "date_window_start": str(target_start_date),
+                                "date_window_end": str(target_end_date),
+                                "date_window": target_window,
                                 "info_path": str(info_path),
                                 "metadata_only": True,
                                 "pages_count": pages_count_from_view_payload(preflight_payload or {}),
@@ -1306,7 +1459,7 @@ def main():
                             item.update(skip)
                             item["status"] = "skipped_not_today"
                             write_manifest(manifest_path, manifest)
-                            print(f"    skipped before media download: published {preflight_info['published']}, target {target_date}")
+                            print(f"    skipped before media download: published {preflight_info['published']}, target window {target_window}")
                             continue
                     elif preflight_info:
                         item["metadata_prefilter_error"] = "published timestamp missing"
@@ -1322,13 +1475,16 @@ def main():
                 finally:
                     add_phase_seconds(manifest, "download", time.perf_counter() - download_started)
                 info = read_info(info_path)
-                if args.only_today and date_part(info.get("published")) != target_date:
+                if recent_days and not publish_date_in_window(info.get("published"), target_start_date, target_end_date):
                     skip = {
                         "creator": creator["name"],
                         "mid": creator["mid"],
                         "bvid": bvid,
                         "published": info.get("published"),
                         "target_date": target_date,
+                        "date_window_start": str(target_start_date),
+                        "date_window_end": str(target_end_date),
+                        "date_window": target_window,
                         "info_path": str(info_path),
                         "metadata_only": False,
                         "media_downloaded_before_skip": True,
@@ -1338,7 +1494,7 @@ def main():
                     item.update(skip)
                     item["status"] = "skipped_not_today"
                     write_manifest(manifest_path, manifest)
-                    print(f"    skipped: published {info.get('published') or 'unknown'}, target {target_date}")
+                    print(f"    skipped: published {info.get('published') or 'unknown'}, target window {target_window}")
                     continue
                 artifacts_started = time.perf_counter()
                 artifacts = collect_video_artifacts(
@@ -1352,7 +1508,6 @@ def main():
                 row = [
                     info["title"],
                     "B站",
-                    bvid,
                     bvid,
                     info["aid"],
                     info["webpage_url"],
