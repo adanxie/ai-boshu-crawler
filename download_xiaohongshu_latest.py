@@ -17,7 +17,7 @@ import platform_schema as ps
 ROOT = Path(__file__).resolve().parent
 DEFAULT_OUT_ROOT = ROOT / "downloads" / "xiaohongshu"
 MANIFEST_ROOT = ROOT / "downloads" / "manifests"
-HOME_VIDEO_SKILL_SCRIPT = ROOT / ".agents" / "skills" / "xiaohongshu-home-video-download" / "scripts" / "download-home-video.mjs"
+HOME_VIDEO_SKILL_SCRIPT = ROOT / ".agents" / "skills" / "xhs-video-home" / "scripts" / "download_home_videos.py"
 
 
 try:
@@ -249,7 +249,7 @@ def load_existing_feishu_note_ids(args):
     return note_ids
 
 
-def parse_json_from_output(stdout):
+def parse_json_from_output(stdout, *, require_note_id=True):
     text = str(stdout or "").strip()
     decoder = json.JSONDecoder()
     for index in range(len(text) - 1, -1, -1):
@@ -259,24 +259,57 @@ def parse_json_from_output(stdout):
             parsed, end = decoder.raw_decode(text[index:])
         except json.JSONDecodeError:
             continue
-        if isinstance(parsed, dict) and parsed.get("note_id"):
+        if isinstance(parsed, dict) and (
+            (require_note_id and parsed.get("note_id"))
+            or (not require_note_id and (parsed.get("manifest") or parsed.get("note_id")))
+        ):
             return parsed
     raise RuntimeError(f"Unable to parse Xiaohongshu skill JSON summary from output: {redact_secrets(text[-1000:])}")
+
+
+def summary_from_home_video_manifest(manifest_path, *, skip_download):
+    payload = load_json_file(manifest_path)
+    bucket = payload.get("would_download") if skip_download else payload.get("successes")
+    if not bucket:
+        bucket = payload.get("successes") or payload.get("would_download") or []
+    if not bucket:
+        raise RuntimeError(f"xhs-video-home produced no selected note. Manifest: {manifest_path}")
+    item = bucket[0]
+    note_dir = Path(item.get("note_dir") or "")
+    snapshot_file = item.get("snapshot_file") or (str(note_dir / "note-snapshot.json") if note_dir else "")
+    if not snapshot_file:
+        raise RuntimeError(f"xhs-video-home selected note has no snapshot_file. Manifest: {manifest_path}")
+    return {
+        "note_id": item.get("note_id"),
+        "title": item.get("title") or "",
+        "note_dir": str(note_dir),
+        "snapshot_file": str(snapshot_file),
+        "manifest": str(manifest_path),
+        "selection_strategy": item.get("selection_strategy") or payload.get("selection_strategy"),
+        "selected_profile_rank": item.get("selected_profile_rank") or item.get("profile_rank"),
+    }
 
 
 def run_home_video_skill(creator, output_root, args, *, index, skip_download):
     if not HOME_VIDEO_SKILL_SCRIPT.exists():
         raise RuntimeError(f"Xiaohongshu home-video skill script not found: {HOME_VIDEO_SKILL_SCRIPT}")
+    run_manifest = output_root / f".xhs-video-home-{ts_slug()}-index{index}{'-dry' if skip_download else ''}.json"
     cmd = [
-        "node",
+        sys.executable,
         str(HOME_VIDEO_SKILL_SCRIPT),
         creator["url"],
         "--output",
         str(output_root),
+        "--count",
+        "1",
         "--index",
         str(index),
-        "--limit",
+        "--profile-limit",
         str(args.limit),
+        "--manifest-output",
+        str(run_manifest),
+        "--creator-name",
+        str(creator.get("name") or ""),
     ]
     if args.profile_order:
         cmd.append("--profile-order")
@@ -306,7 +339,9 @@ def run_home_video_skill(creator, output_root, args, *, index, skip_download):
             f"stdout:\n{stdout[-3000:]}\n"
             f"stderr:\n{stderr[-3000:]}"
         )
-    summary = parse_json_from_output(result.stdout)
+    parsed = parse_json_from_output(result.stdout, require_note_id=False)
+    manifest_path = Path(parsed.get("manifest") or run_manifest)
+    summary = summary_from_home_video_manifest(manifest_path, skip_download=skip_download)
     print(json.dumps(summary, ensure_ascii=False, indent=2))
     warning_lines = [
         line
@@ -320,6 +355,7 @@ def run_home_video_skill(creator, output_root, args, *, index, skip_download):
         "stdout_tail": stdout[-3000:],
         "stderr_tail": stderr[-3000:],
         "args": [redact_secrets(part) for part in cmd],
+        "skill_manifest": str(manifest_path),
     }
 
 
@@ -370,6 +406,11 @@ def build_entry(creator, skill_result, index, *, dry_run, skipped_existing=False
     content_path, snapshot = write_note_content(summary["snapshot_file"])
     note_id = str(summary["note_id"])
     note_dir = Path(summary["note_dir"])
+    resource_manifest_path = snapshot.get("resource_pack_manifest")
+    resource_manifest = {}
+    if resource_manifest_path and Path(resource_manifest_path).exists():
+        resource_manifest = load_json_file(resource_manifest_path)
+    video_path = (resource_manifest.get("video") or {}).get("path") or first_media_path(snapshot, {".mp4", ".m4v", ".mov", ".webm", ".mkv"})
     entry = {
         "creator": creator,
         "index": index,
@@ -380,8 +421,11 @@ def build_entry(creator, skill_result, index, *, dry_run, skipped_existing=False
         "creator_output_root": str(note_dir.parent),
         "snapshot_file": str(summary["snapshot_file"]),
         "content_path": str(content_path),
-        "video_path": first_media_path(snapshot, {".mp4", ".m4v", ".mov", ".webm", ".mkv"}),
+        "video_path": video_path,
         "cover_path": first_media_path(snapshot, {".jpg", ".jpeg", ".png", ".webp", ".avif"}),
+        "metadata_path": resource_manifest.get("metadata_path"),
+        "xhs_detail_path": resource_manifest.get("xhs_detail_path"),
+        "resource_pack_manifest": resource_manifest_path,
         "media_files": media_paths(snapshot),
         "media_files_count": len(media_paths(snapshot)),
         "inferred_created_at": snapshot.get("inferred_created_at"),
@@ -646,7 +690,7 @@ def main():
         "dry_run": args.dry_run,
         "out_root": str(out_root),
         "skill": {
-            "name": "xiaohongshu-home-video-download",
+            "name": "xhs-video-home",
             "script": str(HOME_VIDEO_SKILL_SCRIPT),
             "mode": "external-browser-manifest" if args.external_browser_manifest else ("skip-download" if args.dry_run else "download"),
         },

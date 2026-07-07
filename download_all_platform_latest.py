@@ -436,7 +436,7 @@ def parse_args():
     parser.add_argument("--xiaohongshu-skill-timeout", type=int, default=600)
     parser.add_argument(
         "--xiaohongshu-external-browser-manifest",
-        help="Use a Chrome plugin Xiaohongshu video manifest instead of the OpenCLI home-video path.",
+        help="Use a Chrome plugin Xiaohongshu video manifest instead of the active xhs-video-home path.",
     )
     parser.add_argument("--no-xiaohongshu-skip-existing", action="store_true")
     parser.add_argument("--xiaohongshu-comments", action="store_true", help="After Xiaohongshu sync, fetch comments for a small bounded set.")

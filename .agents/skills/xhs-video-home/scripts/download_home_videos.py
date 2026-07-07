@@ -75,6 +75,11 @@ def write_json(path: Path, payload: dict[str, Any]) -> None:
     tmp.replace(path)
 
 
+def write_text(path: Path, text: str) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(text, encoding="utf-8")
+
+
 def read_json(path: Path) -> dict[str, Any]:
     return json.loads(path.read_text(encoding="utf-8"))
 
@@ -153,8 +158,26 @@ def browser_from_cdp(playwright, cdp_url: str | None):
 
 
 def collect_profile_candidates(page, profile_url: str, profile_limit: int) -> list[dict[str, Any]]:
-    page.goto(profile_url, wait_until="domcontentloaded")
-    page.wait_for_selector("a[href*='/explore/'],a[href*='/discovery/item/']", state="attached", timeout=30000)
+    last_error: Exception | None = None
+    for attempt in range(2):
+        page.goto(profile_url, wait_until="domcontentloaded")
+        try:
+            page.wait_for_selector("a[href*='/explore/'],a[href*='/discovery/item/']", state="attached", timeout=30000)
+            break
+        except PlaywrightTimeoutError as exc:
+            last_error = exc
+            try:
+                body_text = page.locator("body").inner_text(timeout=1500)
+            except Exception:
+                body_text = ""
+            if STOP_SIGNAL_RE.search(f"{page.url}\n{body_text}") or attempt == 1:
+                raise RuntimeError(
+                    "Xiaohongshu profile links did not appear before timeout. "
+                    f"url={sanitize_url_for_manifest(page.url)}"
+                ) from exc
+            page.wait_for_timeout(1500)
+    else:
+        raise RuntimeError(f"Xiaohongshu profile links did not appear: {last_error}")
     page.wait_for_timeout(1800)
     page.evaluate("window.scrollTo(0, 0)")
     payload = page.evaluate(
@@ -327,7 +350,7 @@ def list_media_files(note_dir: Path) -> list[dict[str, Any]]:
     files: list[dict[str, Any]] = []
     if not note_dir.exists():
         return files
-    for path in sorted(note_dir.rglob("*")):
+    for path in sorted(note_dir.rglob("*"), key=lambda item: (0 if item.parent == note_dir else 1, str(item))):
         if not path.is_file() or path.suffix.lower() not in suffixes:
             continue
         stat = path.stat()
@@ -355,6 +378,62 @@ def first_media_path(media_files: list[dict[str, Any]], media_type: str) -> str 
         if item.get("type") == media_type:
             return str(item.get("path") or "")
     return None
+
+
+def first_xhs_detail_record(note_dir: Path) -> dict[str, Any]:
+    detail_path = note_dir / "xhs_detail.json"
+    if not detail_path.exists():
+        return {}
+    payload = read_json(detail_path)
+    for record in payload.get("records") or []:
+        if isinstance(record, dict) and record:
+            return record
+    return {}
+
+
+def write_note_snapshot(
+    note_dir: Path,
+    candidate: dict[str, Any],
+    selection_strategy: str,
+    resource_manifest: dict[str, Any] | None = None,
+) -> tuple[Path, Path]:
+    note_dir.mkdir(parents=True, exist_ok=True)
+    detail = first_xhs_detail_record(note_dir)
+    video_copy = ((resource_manifest or {}).get("xhs_detail") or {}).get("video_copy") or {}
+    title = str(video_copy.get("title") or detail.get("作品标题") or candidate.get("title") or "").strip()
+    content = str(video_copy.get("description") or detail.get("作品描述") or candidate.get("raw_text") or "").strip()
+    tags = video_copy.get("tags") or detail.get("作品标签") or []
+    if isinstance(tags, str):
+        tag_list = [part.strip() for part in re.split(r"[\s,，#]+", tags) if part.strip()]
+    elif isinstance(tags, list):
+        tag_list = [str(part).strip() for part in tags if str(part).strip()]
+    else:
+        tag_list = []
+    media_files = list_media_files(note_dir)
+    content_pieces = [part for part in [title, content, " ".join(tag_list)] if part]
+    content_path = note_dir / "note-content.txt"
+    write_text(content_path, "\n\n".join(content_pieces).strip() + ("\n" if content_pieces else ""))
+    snapshot = {
+        "source": "xhs-video-home",
+        "captured_at": datetime.now().isoformat(timespec="seconds"),
+        "note_id": candidate.get("note_id"),
+        "note_url": sanitize_url_for_manifest(candidate.get("note_url") or ""),
+        "selected_profile_rank": candidate.get("profile_rank"),
+        "selection_strategy": selection_strategy,
+        "link_verification": candidate.get("link_verification"),
+        "inferred_created_at": candidate.get("inferred_created_at"),
+        "title": title,
+        "content": content,
+        "tags": tag_list,
+        "author": detail.get("作者昵称") or detail.get("作者") or "",
+        "cover_url": candidate.get("cover_url") or "",
+        "type": "video" if first_media_path(media_files, "video") else "unknown",
+        "media_files": media_files,
+        "resource_pack_manifest": str(note_dir / "manifest.json") if (note_dir / "manifest.json").exists() else None,
+    }
+    snapshot_file = note_dir / "note-snapshot.json"
+    write_json(snapshot_file, snapshot)
+    return snapshot_file, content_path
 
 
 def command_env() -> dict[str, str]:
@@ -471,6 +550,8 @@ def build_success_entry(
     note_dir: Path,
     resource_result: dict[str, Any],
     selection_file: Path,
+    snapshot_file: Path,
+    content_path: Path,
 ) -> dict[str, Any]:
     resource_manifest = resource_result.get("manifest") or {}
     media_files = list_media_files(note_dir)
@@ -486,6 +567,8 @@ def build_success_entry(
         "xhs_detail_path": resource_manifest.get("xhs_detail_path") or str(note_dir / "xhs_detail.json"),
         "resource_pack_manifest": str(note_dir / "manifest.json"),
         "selection_file": str(selection_file),
+        "snapshot_file": str(snapshot_file),
+        "content_path": str(content_path),
         "media_files": [item.get("path") for item in media_files if item.get("path")],
         "media_files_count": len(media_files),
         "inferred_created_at": candidate.get("inferred_created_at"),
@@ -580,12 +663,15 @@ def main() -> int:
             selection_file = write_selection_file(note_dir, candidate, selection_strategy)
 
             if args.dry_run:
+                snapshot_file, content_path = write_note_snapshot(note_dir, candidate, selection_strategy)
                 manifest["would_download"].append(
                     {
                         **candidate_public_payload(candidate),
                         "creator": creator,
                         "note_dir": str(note_dir),
                         "selection_file": str(selection_file),
+                        "snapshot_file": str(snapshot_file),
+                        "content_path": str(content_path),
                         "selection_strategy": selection_strategy,
                         "link_verification": verification,
                     }
@@ -594,10 +680,21 @@ def main() -> int:
 
             resource_result = run_resource_download(candidate, note_dir, creator_root, args)
             resource_manifest = resource_result.get("manifest") or {}
+            snapshot_file, content_path = write_note_snapshot(note_dir, candidate, selection_strategy, resource_manifest)
             status = resource_manifest.get("status")
             video_info = resource_manifest.get("video") or {}
             if resource_result["returncode"] == 0 and status == "success" and video_info.get("looks_like_mp4"):
-                manifest["successes"].append(build_success_entry(creator, candidate, note_dir, resource_result, selection_file))
+                manifest["successes"].append(
+                    build_success_entry(
+                        creator,
+                        candidate,
+                        note_dir,
+                        resource_result,
+                        selection_file,
+                        snapshot_file,
+                        content_path,
+                    )
+                )
                 continue
 
             failure = {
@@ -605,6 +702,8 @@ def main() -> int:
                 "creator": creator,
                 "note_dir": str(note_dir),
                 "selection_file": str(selection_file),
+                "snapshot_file": str(snapshot_file),
+                "content_path": str(content_path),
                 "resource_pack_manifest": str(note_dir / "manifest.json") if (note_dir / "manifest.json").exists() else None,
                 "error": f"resource_pack_status={status or 'missing'} returncode={resource_result['returncode']}",
                 "time": now_str(),
