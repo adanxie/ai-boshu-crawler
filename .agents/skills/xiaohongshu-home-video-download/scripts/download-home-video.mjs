@@ -18,7 +18,8 @@ Options:
   --skip-download       Write snapshot without downloading media
   --fill-count          Keep trying later candidates after failures
   --count <n>           Number of videos to download. Default: 1
-  --cdp-url <url>       Chrome DevTools HTTP or websocket URL
+  --proxy-url <url>     web-access CDP proxy URL. Default: http://127.0.0.1:3456
+  --cdp-url <url>       Deprecated compatibility option; ignored by link extraction
   -h, --help            Show this help
 `);
 }
@@ -41,6 +42,7 @@ function parseArgs(argv) {
     else if (arg === "--profile-order") opts.profileOrder = true;
     else if (arg === "--skip-download") opts.skipDownload = true;
     else if (arg === "--fill-count") opts.fillCount = true;
+    else if (arg === "--proxy-url") opts.proxyUrl = argv[++i];
     else if (arg === "--cdp-url") opts.cdpUrl = argv[++i];
     else if (arg === "--no-verify-click") opts.noVerifyClick = true;
     else opts.pass.push(arg);
@@ -74,6 +76,7 @@ if (opts.output) args.push("--creator-output-root", opts.output);
 if (opts.profileOrder) args.push("--profile-order");
 if (opts.skipDownload) args.push("--skip-download");
 if (opts.fillCount) args.push("--fill-count");
+if (opts.proxyUrl) args.push("--proxy-url", opts.proxyUrl);
 if (opts.cdpUrl) args.push("--cdp-url", opts.cdpUrl);
 if (opts.noVerifyClick) args.push("--no-verify-click");
 
