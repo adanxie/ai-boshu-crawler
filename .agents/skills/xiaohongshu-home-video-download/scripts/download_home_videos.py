@@ -14,7 +14,10 @@ import sys
 from datetime import datetime
 from pathlib import Path
 from typing import Any
-from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
+from urllib.parse import parse_qsl, urlencode, urljoin, urlsplit, urlunsplit
+
+from playwright.sync_api import sync_playwright
+
 
 SCRIPT_DIR = Path(__file__).resolve().parent
 SKILL_DIR = SCRIPT_DIR.parent
@@ -51,18 +54,7 @@ def ts_slug() -> str:
 
 
 def redact_text(value: Any) -> str:
-    text = re.sub(
-        r"((?:xsec_token|verifyUuid|verify_uuid|web_session|webId)=)[^&\s]+",
-        r"\1<redacted>",
-        str(value or ""),
-        flags=re.IGNORECASE,
-    )
-    return re.sub(
-        r"((?:xsec_token|verifyUuid|verify_uuid|web_session|webId)%3D)[^&\s\"]+",
-        r"\1<redacted>",
-        text,
-        flags=re.IGNORECASE,
-    )
+    return re.sub(r"(xsec_token=)[^&\s]+", r"\1<redacted>", str(value or ""))
 
 
 def sanitize_url_for_manifest(value: str) -> str:
@@ -74,7 +66,7 @@ def sanitize_url_for_manifest(value: str) -> str:
     query = [
         (key, item)
         for key, item in parse_qsl(parsed.query, keep_blank_values=True)
-        if key.lower() not in {"xsec_token", "verifyuuid", "verify_uuid", "web_session", "webid"}
+        if key.lower() != "xsec_token"
     ]
     return urlunsplit((parsed.scheme, parsed.netloc, parsed.path, urlencode(query), parsed.fragment))
 
@@ -163,6 +155,83 @@ def load_link_module():
     return module
 
 
+def collect_profile_candidates(page, profile_url: str, profile_limit: int) -> list[dict[str, Any]]:
+    page.goto(profile_url, wait_until="domcontentloaded")
+    page.wait_for_selector("a[href*='/explore/'],a[href*='/discovery/item/']", state="attached", timeout=30000)
+    page.wait_for_timeout(1800)
+    page.evaluate("window.scrollTo(0, 0)")
+    payload = page.evaluate(
+        """
+        () => {
+            const noteRe = /(?:\\/explore\\/|\\/discovery\\/item\\/|\\/search_result\\/)([0-9a-fA-F]{16,32})/;
+            const absolutize = (href) => {
+                try { return new URL(href, location.href).toString(); } catch { return ""; }
+            };
+            const rootOf = (anchor) => {
+                let node = anchor;
+                for (let i = 0; i < 8 && node; i += 1) {
+                    const text = (node.innerText || "").trim();
+                    const links = node.querySelectorAll?.('a[href*="/explore/"],a[href*="/discovery/item/"]').length || 0;
+                    if (text.length > 3 && links <= 4) return node;
+                    node = node.parentElement;
+                }
+                return anchor;
+            };
+            const imgSrc = (root) => {
+                const img = root?.querySelector?.("img");
+                if (!img) return "";
+                const srcset = img.getAttribute("srcset") || "";
+                return img.currentSrc || img.src || img.getAttribute("data-src") || srcset.split(/[ ,]/)[0] || "";
+            };
+            const out = [];
+            const seen = new Set();
+            for (const anchor of document.querySelectorAll('a[href*="/explore/"],a[href*="/discovery/item/"]')) {
+                const href = anchor.href || anchor.getAttribute("href") || "";
+                const match = href.match(noteRe);
+                if (!match || seen.has(match[1])) continue;
+                seen.add(match[1]);
+                const root = rootOf(anchor);
+                const rawText = (root?.innerText || anchor.innerText || anchor.getAttribute("aria-label") || "").trim();
+                const html = root?.innerHTML || "";
+                const rect = anchor.getBoundingClientRect();
+                out.push({
+                    note_id: match[1],
+                    note_url: absolutize(href),
+                    title: anchor.getAttribute("title") || anchor.getAttribute("aria-label") || rawText.split("\\n").find(Boolean) || "",
+                    raw_text: rawText,
+                    cover_url: imgSrc(root || anchor),
+                    video_marker: /视频|播放|play|video/i.test(rawText + " " + html),
+                    is_pinned: /(^|\\n|\\s)(置顶|Pinned)(\\n|\\s|$)/i.test(rawText),
+                    top: Math.round(rect.top + window.scrollY),
+                    left: Math.round(rect.left + window.scrollX),
+                });
+            }
+            return out.sort((a, b) => a.top - b.top || a.left - b.left);
+        }
+        """
+    )
+    candidates: list[dict[str, Any]] = []
+    for index, item in enumerate(payload or [], start=1):
+        note_id = str(item.get("note_id") or "").strip()
+        if not note_id:
+            continue
+        candidates.append(
+            {
+                "profile_rank": index,
+                "note_id": note_id,
+                "note_url": urljoin(page.url, str(item.get("note_url") or "")),
+                "title": str(item.get("title") or "").strip(),
+                "raw_text": str(item.get("raw_text") or "").strip(),
+                "cover_url": sanitize_url_for_manifest(str(item.get("cover_url") or "")),
+                "video_marker": bool(item.get("video_marker")),
+                "is_pinned": bool(item.get("is_pinned")),
+                "inferred_created_at": note_created_at_iso(note_id),
+                "created_at_ms": note_created_at_ms(note_id) or 0,
+            }
+        )
+    return candidates[:profile_limit]
+
+
 def order_candidates(candidates: list[dict[str, Any]], *, profile_order: bool) -> list[dict[str, Any]]:
     pool = list(candidates)
     if profile_order:
@@ -172,59 +241,36 @@ def order_candidates(candidates: list[dict[str, Any]], *, profile_order: bool) -
 
 def collect_candidates(args: argparse.Namespace, profile_url: str) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
     link_module = load_link_module()
-    if args.cdp_url:
-        print("[warn] --cdp-url is ignored; Xiaohongshu link extraction now uses the web-access CDP proxy.", file=sys.stderr)
-    target_id = link_module.open_tab(profile_url, proxy_url=args.proxy_url)
-    try:
-        raw_payload = link_module.collect_profile_candidates(target_id, args.profile_limit, proxy_url=args.proxy_url)
-        raw: list[dict[str, Any]] = []
-        for index, item in enumerate(raw_payload or [], start=1):
-            note_id = str(item.get("note_id") or "").strip()
-            if not note_id:
-                continue
-            raw.append(
-                {
-                    "profile_rank": index,
-                    "note_id": note_id,
-                    "note_url": str(item.get("note_url") or ""),
-                    "title": str(item.get("title") or "").strip(),
-                    "raw_text": str(item.get("raw_text") or "").strip(),
-                    "cover_url": sanitize_url_for_manifest(str(item.get("cover_url") or "")),
-                    "video_marker": bool(item.get("video_marker")),
-                    "is_pinned": bool(item.get("is_pinned")),
-                    "inferred_created_at": note_created_at_iso(note_id),
-                    "created_at_ms": note_created_at_ms(note_id) or 0,
-                }
-            )
-
-        ordered = order_candidates(raw, profile_order=args.profile_order)
-        start = args.index - 1
-        selected = ordered[start:] if args.fill_count else ordered[start : start + args.count]
-        if not args.no_verify_click and selected:
-            verified_links = link_module.verify_links_by_click(
-                target_id,
-                [item["note_url"] for item in selected],
-                profile_url=profile_url,
-                proxy_url=args.proxy_url,
-            )
-            verified_by_id = {note_id_from_url(link): link for link in verified_links}
-            for item in selected:
-                verified_link = verified_by_id.get(item["note_id"])
-                item["download_url"] = verified_link or item["note_url"]
-                item["note_url"] = sanitize_url_for_manifest(item["download_url"])
-                item["link_verification"] = (
-                    "click"
-                    if verified_link and (verified_link != item["note_url"] or "xsec_" in verified_link)
-                    else "dom_fallback_after_click"
-                )
-        else:
-            for item in selected:
-                item["download_url"] = item["note_url"]
-                item["note_url"] = sanitize_url_for_manifest(item["note_url"])
-                item["link_verification"] = "dom"
-        return selected, ordered[: min(len(ordered), args.profile_limit)]
-    finally:
-        link_module.close_tab(target_id, proxy_url=args.proxy_url)
+    with sync_playwright() as playwright:
+        browser = playwright.chromium.connect_over_cdp(link_module.resolve_cdp_url(args.cdp_url))
+        context = browser.contexts[0] if browser.contexts else browser.new_context()
+        page = context.new_page()
+        page.set_default_timeout(30000)
+        try:
+            raw = collect_profile_candidates(page, profile_url, args.profile_limit)
+            ordered = order_candidates(raw, profile_order=args.profile_order)
+            start = args.index - 1
+            selected = ordered[start:] if args.fill_count else ordered[start : start + args.count]
+            if not args.no_verify_click and selected:
+                verified_links = link_module.verify_links_by_click(page, [item["note_url"] for item in selected])
+                verified_by_id = {note_id_from_url(link): link for link in verified_links}
+                for item in selected:
+                    verified_link = verified_by_id.get(item["note_id"])
+                    item["download_url"] = verified_link or item["note_url"]
+                    item["note_url"] = sanitize_url_for_manifest(item["download_url"])
+                    item["link_verification"] = (
+                        "click"
+                        if verified_link and (verified_link != item["note_url"] or "xsec_" in verified_link)
+                        else "dom_fallback_after_click"
+                    )
+            else:
+                for item in selected:
+                    item["download_url"] = item["note_url"]
+                    item["note_url"] = sanitize_url_for_manifest(item["note_url"])
+                    item["link_verification"] = "dom"
+            return selected, ordered[: min(len(ordered), args.profile_limit)]
+        finally:
+            page.close()
 
 
 def list_media_files(note_dir: Path) -> list[dict[str, Any]]:
@@ -469,8 +515,7 @@ def parse_args() -> argparse.Namespace:
         action="store_true",
         help="Keep trying later candidates after failures until --count successful videos are produced.",
     )
-    parser.add_argument("--proxy-url", default=None, help="web-access CDP proxy URL. Default: http://127.0.0.1:3456.")
-    parser.add_argument("--cdp-url", help="Deprecated compatibility option; Xiaohongshu now uses the web-access CDP proxy.")
+    parser.add_argument("--cdp-url", help="Chrome DevTools HTTP or websocket URL.")
     parser.add_argument("--no-verify-click", action="store_true", help="Do not click profile cards to capture current note URLs.")
     parser.add_argument("--downloader-dir", type=Path, help="Path to JoeanAmier/XHS-Downloader.")
     parser.add_argument("--audio-format", choices=("m4a", "mp3", "wav"), default="m4a")

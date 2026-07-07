@@ -9,7 +9,7 @@ This is the merged Xiaohongshu profile-video skill for `AI博主爬取`.
 
 It combines the two lower-level abilities:
 
-- `xhs-video-links`: open a normal visible logged-in Chrome/CDP target and extract current `/explore/` note links through web-access operations on that target.
+- `xhs-video-links`: open the logged-in Chrome/CDP profile page and extract current `/explore/` note links.
 - `xhs-video-resource-download`: pass each note URL to `JoeanAmier/XHS-Downloader`, verify MP4 output, extract audio, probe metadata, hash media, and write a resource manifest.
 
 ## Use This Skill For
@@ -21,7 +21,6 @@ It combines the two lower-level abilities:
 ## Preconditions
 
 - Chrome with the user's Xiaohongshu login state should be running with DevTools on port `9222`.
-- The project-local web-access proxy should be healthy. For Xiaohongshu profile extraction, use the active visible-target path; do not use Playwright whole-browser attachment or the proxy background `/new` path.
 - `uv`, `ffmpeg`, and `ffprobe` must be available in `PATH`.
 - `JoeanAmier/XHS-Downloader` must be available at the default `E:\projects\codexProjects\test\XHS-Downloader`, or pass `--downloader-dir`.
 - Do not print, export, or persist cookies or raw `xsec_token` values. The skill passes current note URLs to the downloader in memory; manifests remove `xsec_token`.

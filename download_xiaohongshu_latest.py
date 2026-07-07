@@ -55,18 +55,7 @@ def normalize_command(args):
 
 
 def redact_secrets(value):
-    text = re.sub(
-        r"((?:xsec_token|verifyUuid|verify_uuid|web_session|webId)=)[^&\s]+",
-        r"\1<redacted>",
-        str(value or ""),
-        flags=re.IGNORECASE,
-    )
-    return re.sub(
-        r"((?:xsec_token|verifyUuid|verify_uuid|web_session|webId)%3D)[^&\s\"]+",
-        r"\1<redacted>",
-        text,
-        flags=re.IGNORECASE,
-    )
+    return re.sub(r"xsec_token=[^&\s]+", "xsec_token=<redacted>", str(value or ""))
 
 
 def write_json(path, payload):
@@ -133,8 +122,7 @@ def sanitize_url_for_manifest(value):
     if "xiaohongshu.com" not in parsed.netloc.lower():
         return redact_secrets(text)
     query = urllib.parse.parse_qsl(parsed.query, keep_blank_values=True)
-    secret_query_keys = {"xsec_token", "verifyuuid", "verify_uuid", "web_session", "webid"}
-    kept = [(key, item) for key, item in query if key.lower() not in secret_query_keys]
+    kept = [(key, item) for key, item in query if key.lower() != "xsec_token"]
     return urllib.parse.urlunsplit(
         (parsed.scheme, parsed.netloc, parsed.path, urllib.parse.urlencode(kept), parsed.fragment)
     )
