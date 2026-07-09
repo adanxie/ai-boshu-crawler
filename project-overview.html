@@ -1,0 +1,1065 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>AI博主爬取项目运行地图</title>
+  <style>
+    :root {
+      color-scheme: light;
+      --ink: #161513;
+      --muted: #5f625b;
+      --paper: #f7f8f3;
+      --panel: #ffffff;
+      --line: #d9ded0;
+      --line-strong: #22221d;
+      --green: #1d7d58;
+      --green-soft: #e0f4e9;
+      --blue: #2374ab;
+      --blue-soft: #e0eff8;
+      --red: #b93d3d;
+      --red-soft: #fae5e2;
+      --orange: #d5792a;
+      --orange-soft: #fde8cc;
+      --carmine: #c23d6b;
+      --carmine-soft: #fae3ee;
+      --violet: #6658a8;
+      --violet-soft: #ece8fb;
+      --shadow: 0 18px 54px rgba(26, 31, 23, 0.12);
+      --radius: 8px;
+      --mono: "Cascadia Code", "SFMono-Regular", Consolas, monospace;
+      --display: "Bahnschrift", "DIN Alternate", "Microsoft YaHei", sans-serif;
+      --body: "Microsoft YaHei", "HarmonyOS Sans SC", "Segoe UI", sans-serif;
+    }
+
+    * {
+      box-sizing: border-box;
+    }
+
+    html {
+      scroll-behavior: smooth;
+    }
+
+    body {
+      margin: 0;
+      font-family: var(--body);
+      color: var(--ink);
+      background:
+        linear-gradient(90deg, rgba(35, 116, 171, 0.07), transparent 22%),
+        linear-gradient(180deg, #fbfcf6 0%, var(--paper) 52%, #eef4ef 100%);
+      letter-spacing: 0;
+    }
+
+    a {
+      color: inherit;
+    }
+
+    .shell {
+      width: min(1180px, calc(100% - 32px));
+      margin: 0 auto;
+    }
+
+    .hero {
+      position: relative;
+      min-height: 92vh;
+      display: grid;
+      align-items: center;
+      padding: 32px 0 56px;
+      overflow: hidden;
+      border-bottom: 1px solid var(--line);
+    }
+
+    .hero::before {
+      content: "";
+      position: absolute;
+      inset: 0;
+      background-image:
+        linear-gradient(rgba(22, 21, 19, 0.08) 1px, transparent 1px),
+        linear-gradient(90deg, rgba(22, 21, 19, 0.08) 1px, transparent 1px);
+      background-size: 64px 64px;
+      mask-image: linear-gradient(180deg, rgba(0, 0, 0, 0.9), transparent 84%);
+      pointer-events: none;
+    }
+
+    .topline {
+      position: relative;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 16px;
+      margin-bottom: 70px;
+      font-size: 13px;
+      color: var(--muted);
+    }
+
+    .mark {
+      display: inline-flex;
+      align-items: center;
+      gap: 10px;
+      font-family: var(--display);
+      font-weight: 700;
+      color: var(--ink);
+    }
+
+    .mark-shape {
+      width: 34px;
+      height: 34px;
+      display: grid;
+      place-items: center;
+      border: 2px solid var(--ink);
+      background: var(--panel);
+      box-shadow: 4px 4px 0 var(--ink);
+      font-family: var(--mono);
+      font-size: 13px;
+    }
+
+    .hero-grid {
+      position: relative;
+      display: grid;
+      grid-template-columns: minmax(0, 1.04fr) minmax(320px, 0.96fr);
+      gap: 32px;
+      align-items: stretch;
+    }
+
+    .hero-copy h1 {
+      margin: 0 0 22px;
+      font-family: var(--display);
+      font-size: clamp(46px, 7vw, 96px);
+      line-height: 0.94;
+      letter-spacing: 0;
+      max-width: 780px;
+    }
+
+    .hero-copy p {
+      max-width: 760px;
+      margin: 0;
+      color: #30332d;
+      font-size: clamp(16px, 2vw, 22px);
+      line-height: 1.75;
+    }
+
+    .hero-copy strong {
+      color: var(--ink);
+    }
+
+    .hero-meta {
+      margin-top: 34px;
+      display: grid;
+      grid-template-columns: repeat(3, minmax(130px, 1fr));
+      gap: 12px;
+      max-width: 780px;
+    }
+
+    .metric {
+      min-height: 112px;
+      padding: 16px;
+      border: 1px solid var(--line-strong);
+      background: rgba(255, 255, 255, 0.78);
+      box-shadow: 5px 5px 0 rgba(22, 21, 19, 0.9);
+    }
+
+    .metric .num {
+      display: block;
+      font-family: var(--display);
+      font-size: 34px;
+      font-weight: 800;
+      line-height: 1;
+    }
+
+    .metric .label {
+      display: block;
+      margin-top: 10px;
+      color: var(--muted);
+      font-size: 13px;
+      line-height: 1.45;
+    }
+
+    .ops-board {
+      min-height: 520px;
+      border: 2px solid var(--ink);
+      background: #171815;
+      color: #f8f5eb;
+      box-shadow: 11px 11px 0 rgba(22, 21, 19, 0.92);
+      display: grid;
+      grid-template-rows: auto 1fr auto;
+    }
+
+    .ops-head {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      padding: 16px;
+      border-bottom: 1px solid rgba(255, 255, 255, 0.18);
+      font-size: 12px;
+      color: rgba(248, 245, 235, 0.72);
+      text-transform: uppercase;
+      letter-spacing: 0.08em;
+    }
+
+    .status-dot {
+      width: 10px;
+      height: 10px;
+      background: #74e39b;
+      border-radius: 50%;
+      box-shadow: 0 0 0 5px rgba(116, 227, 155, 0.12);
+    }
+
+    .pipeline {
+      padding: 22px;
+      display: grid;
+      grid-template-columns: 1fr;
+      gap: 12px;
+      align-content: center;
+    }
+
+    .pipe-row {
+      display: grid;
+      grid-template-columns: 92px minmax(0, 1fr);
+      gap: 12px;
+      align-items: stretch;
+    }
+
+    .pipe-label {
+      min-height: 62px;
+      display: grid;
+      place-items: center;
+      border: 1px solid rgba(255, 255, 255, 0.2);
+      background: rgba(255, 255, 255, 0.08);
+      color: rgba(248, 245, 235, 0.7);
+      font-family: var(--display);
+      font-size: 13px;
+      font-weight: 700;
+    }
+
+    .pipe-node {
+      min-height: 62px;
+      padding: 13px 14px;
+      border-left: 6px solid var(--green);
+      background: rgba(255, 255, 255, 0.1);
+      display: grid;
+      align-content: center;
+    }
+
+    .pipe-node b {
+      font-family: var(--display);
+      font-size: 16px;
+    }
+
+    .pipe-node span {
+      margin-top: 5px;
+      color: rgba(248, 245, 235, 0.72);
+      font-size: 12px;
+      line-height: 1.45;
+    }
+
+    .pipe-row:nth-child(2) .pipe-node {
+      border-left-color: var(--blue);
+    }
+
+    .pipe-row:nth-child(3) .pipe-node {
+      border-left-color: var(--orange);
+    }
+
+    .pipe-row:nth-child(4) .pipe-node {
+      border-left-color: var(--carmine);
+    }
+
+    .ops-foot {
+      padding: 14px 16px;
+      border-top: 1px solid rgba(255, 255, 255, 0.18);
+      color: rgba(248, 245, 235, 0.74);
+      font-size: 12px;
+      line-height: 1.5;
+    }
+
+    nav.jump {
+      position: sticky;
+      top: 0;
+      z-index: 3;
+      background: rgba(247, 248, 243, 0.92);
+      backdrop-filter: blur(14px);
+      border-bottom: 1px solid var(--line);
+    }
+
+    .jump .shell {
+      display: flex;
+      gap: 10px;
+      align-items: center;
+      overflow-x: auto;
+      padding: 12px 0;
+    }
+
+    .jump a {
+      white-space: nowrap;
+      text-decoration: none;
+      border: 1px solid var(--line);
+      background: var(--panel);
+      padding: 9px 12px;
+      font-size: 13px;
+      font-weight: 700;
+    }
+
+    section {
+      padding: 72px 0;
+    }
+
+    .section-head {
+      display: grid;
+      grid-template-columns: minmax(0, 0.8fr) minmax(260px, 0.55fr);
+      gap: 28px;
+      align-items: end;
+      margin-bottom: 28px;
+    }
+
+    h2 {
+      margin: 0;
+      font-family: var(--display);
+      font-size: clamp(30px, 4vw, 54px);
+      line-height: 1;
+      letter-spacing: 0;
+    }
+
+    .lead {
+      margin: 0;
+      color: var(--muted);
+      font-size: 15px;
+      line-height: 1.8;
+    }
+
+    .grid {
+      display: grid;
+      gap: 16px;
+    }
+
+    .grid.cols-3 {
+      grid-template-columns: repeat(3, minmax(0, 1fr));
+    }
+
+    .grid.cols-2 {
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+    }
+
+    .card {
+      min-width: 0;
+      border: 1px solid var(--line);
+      background: rgba(255, 255, 255, 0.86);
+      padding: 20px;
+      box-shadow: var(--shadow);
+    }
+
+    .card h3 {
+      margin: 0 0 12px;
+      font-family: var(--display);
+      font-size: 21px;
+      letter-spacing: 0;
+    }
+
+    .card p,
+    .card li {
+      color: var(--muted);
+      line-height: 1.72;
+      font-size: 14px;
+    }
+
+    .card p {
+      margin: 0;
+    }
+
+    .card ul {
+      margin: 12px 0 0;
+      padding-left: 18px;
+    }
+
+    .tagline {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 7px;
+      margin-top: 14px;
+    }
+
+    .tag {
+      display: inline-flex;
+      align-items: center;
+      min-height: 26px;
+      padding: 4px 8px;
+      border: 1px solid rgba(22, 21, 19, 0.16);
+      background: #fff;
+      font-family: var(--mono);
+      font-size: 12px;
+      color: #34352f;
+    }
+
+    .tag.blue {
+      background: var(--blue-soft);
+      color: #154d75;
+    }
+
+    .tag.green {
+      background: var(--green-soft);
+      color: #0d5b3e;
+    }
+
+    .tag.orange {
+      background: var(--orange-soft);
+      color: #8d460a;
+    }
+
+    .tag.red {
+      background: var(--red-soft);
+      color: #8c2020;
+    }
+
+    .tag.carmine {
+      background: var(--carmine-soft);
+      color: #8e2049;
+    }
+
+    .map {
+      display: grid;
+      grid-template-columns: repeat(6, minmax(0, 1fr));
+      gap: 12px;
+      align-items: stretch;
+      margin-top: 18px;
+    }
+
+    .map-step {
+      min-height: 156px;
+      padding: 15px;
+      border: 1px solid var(--line-strong);
+      background: var(--panel);
+      position: relative;
+      display: grid;
+      align-content: start;
+      gap: 10px;
+    }
+
+    .map-step::after {
+      content: "";
+      position: absolute;
+      top: 50%;
+      right: -12px;
+      width: 12px;
+      height: 2px;
+      background: var(--line-strong);
+    }
+
+    .map-step:last-child::after {
+      display: none;
+    }
+
+    .step-num {
+      width: 28px;
+      height: 28px;
+      display: grid;
+      place-items: center;
+      font-family: var(--mono);
+      font-weight: 800;
+      background: var(--ink);
+      color: #fff;
+    }
+
+    .map-step b {
+      font-family: var(--display);
+      font-size: 16px;
+    }
+
+    .map-step span {
+      color: var(--muted);
+      font-size: 13px;
+      line-height: 1.55;
+    }
+
+    .platforms {
+      display: grid;
+      grid-template-columns: repeat(3, minmax(0, 1fr));
+      gap: 16px;
+    }
+
+    .platform {
+      padding: 22px;
+      border: 1px solid var(--line-strong);
+      background: var(--panel);
+      box-shadow: 7px 7px 0 rgba(22, 21, 19, 0.92);
+    }
+
+    .platform.bili {
+      border-top: 8px solid var(--blue);
+    }
+
+    .platform.douyin {
+      border-top: 8px solid var(--orange);
+    }
+
+    .platform.xhs {
+      border-top: 8px solid var(--carmine);
+    }
+
+    .platform h3 {
+      margin: 0 0 12px;
+      font-family: var(--display);
+      font-size: 26px;
+    }
+
+    .cmd {
+      display: block;
+      margin-top: 12px;
+      padding: 12px;
+      background: #1b1c19;
+      color: #f8f5eb;
+      font-family: var(--mono);
+      font-size: 12px;
+      line-height: 1.55;
+      overflow-x: auto;
+      border-left: 5px solid var(--green);
+    }
+
+    .timeline {
+      display: grid;
+      grid-template-columns: 220px minmax(0, 1fr);
+      gap: 18px;
+      align-items: start;
+    }
+
+    .schedule-box {
+      position: sticky;
+      top: 80px;
+      border: 2px solid var(--ink);
+      background: #fff;
+      padding: 20px;
+      box-shadow: 7px 7px 0 rgba(22, 21, 19, 0.92);
+    }
+
+    .schedule-box .time {
+      font-family: var(--display);
+      font-size: 52px;
+      line-height: 0.9;
+      font-weight: 800;
+    }
+
+    .schedule-box p {
+      margin: 12px 0 0;
+      color: var(--muted);
+      line-height: 1.65;
+      font-size: 13px;
+    }
+
+    .run-list {
+      display: grid;
+      gap: 12px;
+    }
+
+    .run-item {
+      display: grid;
+      grid-template-columns: 120px minmax(0, 1fr);
+      gap: 14px;
+      padding: 18px;
+      border: 1px solid var(--line);
+      background: rgba(255, 255, 255, 0.86);
+    }
+
+    .run-item b {
+      font-family: var(--display);
+      font-size: 17px;
+    }
+
+    .run-item p {
+      margin: 0;
+      color: var(--muted);
+      line-height: 1.68;
+      font-size: 14px;
+    }
+
+    .notice {
+      border: 1px solid #c8941f;
+      background: #fff8db;
+      padding: 16px;
+      color: #5a4412;
+      line-height: 1.68;
+      font-size: 14px;
+    }
+
+    .skills-panel {
+      border: 1px solid var(--line-strong);
+      background: var(--panel);
+      box-shadow: var(--shadow);
+    }
+
+    .skill-tools {
+      display: flex;
+      gap: 10px;
+      flex-wrap: wrap;
+      padding: 14px;
+      border-bottom: 1px solid var(--line);
+      background: #fdfef9;
+    }
+
+    .skill-tools input {
+      flex: 1 1 280px;
+      min-height: 42px;
+      padding: 10px 12px;
+      border: 1px solid var(--line-strong);
+      font: inherit;
+      background: #fff;
+    }
+
+    .filter {
+      min-height: 42px;
+      border: 1px solid var(--line-strong);
+      background: #fff;
+      padding: 8px 11px;
+      font: inherit;
+      font-weight: 700;
+      cursor: pointer;
+    }
+
+    .filter.active {
+      background: var(--ink);
+      color: #fff;
+    }
+
+    .skill-grid {
+      display: grid;
+      grid-template-columns: repeat(3, minmax(0, 1fr));
+      gap: 1px;
+      background: var(--line);
+    }
+
+    .skill-card {
+      min-height: 224px;
+      padding: 18px;
+      background: #fff;
+      display: grid;
+      align-content: start;
+      gap: 12px;
+    }
+
+    .skill-card h3 {
+      margin: 0;
+      font-family: var(--display);
+      font-size: 19px;
+      overflow-wrap: anywhere;
+    }
+
+    .skill-card p {
+      margin: 0;
+      color: var(--muted);
+      font-size: 13px;
+      line-height: 1.65;
+    }
+
+    .skill-card code,
+    .code {
+      font-family: var(--mono);
+      font-size: 12px;
+      color: #30332d;
+      overflow-wrap: anywhere;
+    }
+
+    .skill-meta {
+      display: flex;
+      gap: 7px;
+      flex-wrap: wrap;
+    }
+
+    .deprecated {
+      opacity: 0.78;
+      background: repeating-linear-gradient(-45deg, #fff, #fff 12px, #fbf1ef 12px, #fbf1ef 24px);
+    }
+
+    .source-list {
+      display: grid;
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+      gap: 10px;
+    }
+
+    .source-list code {
+      display: block;
+      padding: 12px;
+      background: #fff;
+      border: 1px solid var(--line);
+      font-family: var(--mono);
+      font-size: 12px;
+      overflow-wrap: anywhere;
+    }
+
+    footer {
+      padding: 48px 0 64px;
+      color: var(--muted);
+      border-top: 1px solid var(--line);
+      font-size: 13px;
+      line-height: 1.7;
+    }
+
+    @media (max-width: 980px) {
+      .hero-grid,
+      .section-head,
+      .timeline {
+        grid-template-columns: 1fr;
+      }
+
+      .hero-meta,
+      .grid.cols-3,
+      .grid.cols-2,
+      .platforms,
+      .source-list {
+        grid-template-columns: 1fr;
+      }
+
+      .map {
+        grid-template-columns: repeat(2, minmax(0, 1fr));
+      }
+
+      .map-step::after {
+        display: none;
+      }
+
+      .skill-grid {
+        grid-template-columns: repeat(2, minmax(0, 1fr));
+      }
+
+      .schedule-box {
+        position: static;
+      }
+    }
+
+    @media (max-width: 640px) {
+      .shell {
+        width: min(100% - 22px, 1180px);
+      }
+
+      .hero {
+        min-height: auto;
+        padding-top: 18px;
+      }
+
+      .topline {
+        margin-bottom: 42px;
+        align-items: flex-start;
+        flex-direction: column;
+      }
+
+      .ops-board {
+        min-height: auto;
+      }
+
+      .map,
+      .skill-grid {
+        grid-template-columns: 1fr;
+      }
+
+      .run-item {
+        grid-template-columns: 1fr;
+      }
+    }
+  </style>
+</head>
+<body>
+  <header class="hero">
+    <div class="shell">
+      <div class="topline">
+        <div class="mark"><span class="mark-shape">AI</span><span>AI博主爬取 · 项目运行地图</span></div>
+        <div>生成日期：2026-07-09 · 数据来源：本地仓库与当前 automation.toml</div>
+      </div>
+      <div class="hero-grid">
+        <div class="hero-copy">
+          <h1>把三平台 AI 创作者更新变成可复用内容资产</h1>
+          <p>
+            当前项目不是单纯的视频下载器，而是围绕 <strong>飞书 Base</strong> 做的本地采集工作台：
+            读取被持续跟踪的 B 站、抖音、小红书博主，下载新视频和资源包，生成转写、评论洞察、摘要和文档，再把可检索字段写回飞书。
+          </p>
+          <div class="hero-meta">
+            <div class="metric"><span class="num">3</span><span class="label">平台：B站、抖音、小红书</span></div>
+            <div class="metric"><span class="num">19</span><span class="label">活跃项目级 skills</span></div>
+            <div class="metric"><span class="num">19:00</span><span class="label">用户级每日 cron 任务</span></div>
+          </div>
+        </div>
+        <div class="ops-board" aria-label="项目流水线概览">
+          <div class="ops-head"><span>Operations Board</span><span class="status-dot" aria-hidden="true"></span></div>
+          <div class="pipeline">
+            <div class="pipe-row">
+              <div class="pipe-label">Source</div>
+              <div class="pipe-node"><b>飞书 博主表</b><span>平台、平台用户ID、主页链接、是否持续跟踪</span></div>
+            </div>
+            <div class="pipe-row">
+              <div class="pipe-label">Crawl</div>
+              <div class="pipe-node"><b>平台入口脚本</b><span>download_bili_following_latest / download_douyin_latest / download_xiaohongshu_latest</span></div>
+            </div>
+            <div class="pipe-row">
+              <div class="pipe-label">Artifacts</div>
+              <div class="pipe-node"><b>本地 downloads</b><span>视频、封面、metadata、manifest、转写、评论 JSONL</span></div>
+            </div>
+            <div class="pipe-row">
+              <div class="pipe-label">Return</div>
+              <div class="pipe-node"><b>飞书 视频 / 评论 / 快照 / 文档</b><span>结构化字段回填，供选题、拆稿和复盘使用</span></div>
+            </div>
+          </div>
+          <div class="ops-foot">排错入口优先看 <span class="code">downloads/manifests/</span>，再看对应视频目录里的 metadata、manifest、postprocess 和评论文件。</div>
+        </div>
+      </div>
+    </div>
+  </header>
+
+  <nav class="jump" aria-label="页面导航">
+    <div class="shell">
+      <a href="#functions">主要功能</a>
+      <a href="#workflow">工作流程</a>
+      <a href="#platforms">平台路径</a>
+      <a href="#schedule">定时任务</a>
+      <a href="#skills">Skills</a>
+      <a href="#sources">依据文件</a>
+    </div>
+  </nav>
+
+  <main>
+    <section id="functions">
+      <div class="shell">
+        <div class="section-head">
+          <h2>主要功能</h2>
+          <p class="lead">页面按业务边界组织，而不是按文件列表堆叠。每块都能对应到仓库里的脚本、manifest 或项目级 skill。</p>
+        </div>
+        <div class="grid cols-3">
+          <article class="card">
+            <h3>创作者来源管理</h3>
+            <p>从飞书 Base 的 <span class="code">博主</span> 表读取持续跟踪账号，也能通过 URL 自动解析并新增 B站、抖音、小红书创作者。</p>
+            <div class="tagline"><span class="tag green">add_creator_to_feishu.py</span><span class="tag">平台用户ID</span></div>
+          </article>
+          <article class="card">
+            <h3>最新视频采集</h3>
+            <p>三平台各有独立入口，统一产出本地媒体、metadata、封面、描述和下载 manifest，避免跨平台状态互相污染。</p>
+            <div class="tagline"><span class="tag blue">B站</span><span class="tag orange">抖音</span><span class="tag carmine">小红书</span></div>
+          </article>
+          <article class="card">
+            <h3>飞书视频入库</h3>
+            <p>使用 <span class="code">平台 + 平台视频ID</span> 去重，把本地下载结果同步成飞书 <span class="code">视频</span> 记录。</p>
+            <div class="tagline"><span class="tag">sync_*_to_feishu.py</span><span class="tag">crawl_task_logs</span></div>
+          </article>
+          <article class="card">
+            <h3>转写与后处理</h3>
+            <p>优先复用源字幕，没有字幕再抽音频跑 Whisper；平台中性入口负责把清洗文案路径写回飞书。</p>
+            <div class="tagline"><span class="tag green">postprocess_platform_videos.py</span><span class="tag">large-v3-turbo</span></div>
+          </article>
+          <article class="card">
+            <h3>评论与洞察</h3>
+            <p>B站有完整评论 JSONL 与代表评论入表；抖音当前是可见评论补全；小红书评论默认不在日更流程里。</p>
+            <div class="tagline"><span class="tag blue">bilibili-comments</span><span class="tag red">bounded subset</span></div>
+          </article>
+          <article class="card">
+            <h3>口播稿文档化</h3>
+            <p>读取清洗文案，生成 curation JSON，再用发布脚本创建或刷新飞书 <span class="code">视频口播稿</span> 文档链接。</p>
+            <div class="tagline"><span class="tag">video-transcript-doc-writer</span><span class="tag">publish_transcript_docs_to_feishu.py</span></div>
+          </article>
+          <article class="card">
+            <h3>收藏夹批量入口</h3>
+            <p>提取 B站/抖音/小红书收藏或可见页面链接，写 manifest 和下载计划，再把收藏来源与视频记录关联。</p>
+            <div class="tagline"><span class="tag">favorites-runner</span><span class="tag">sync_favorites_to_feishu.py</span></div>
+          </article>
+          <article class="card">
+            <h3>单条视频入库</h3>
+            <p>给一个视频或笔记 URL，自动识别平台，下载/解析 artifact，写入飞书视频表，并推动后处理与文档化。</p>
+            <div class="tagline"><span class="tag">single-video-to-feishu</span></div>
+          </article>
+          <article class="card">
+            <h3>二创口播改写</h3>
+            <p>基于可读版口播稿做二次创作：重写开头、案例、比喻和节奏，面向短视频发布表达。</p>
+            <div class="tagline"><span class="tag">short-video-remix</span></div>
+          </article>
+        </div>
+      </div>
+    </section>
+
+    <section id="workflow">
+      <div class="shell">
+        <div class="section-head">
+          <h2>工作流程</h2>
+          <p class="lead">标准链路从飞书主数据开始，以 manifest 作为可观测锚点。失败时不吞错，先保留现场，再按平台定位。</p>
+        </div>
+        <div class="map">
+          <div class="map-step"><span class="step-num">1</span><b>读取创作者</b><span>从飞书 <span class="code">博主</span> 表筛选平台账号与持续跟踪开关。</span></div>
+          <div class="map-step"><span class="step-num">2</span><b>浏览器预检</b><span>默认运行 <span class="code">web-access/scripts/check-deps.mjs</span> 刷新 CDP 代理。</span></div>
+          <div class="map-step"><span class="step-num">3</span><b>平台下载</b><span>三平台独立目录、独立 manifest、独立错误记录。</span></div>
+          <div class="map-step"><span class="step-num">4</span><b>同步入库</b><span>按 <span class="code">平台 + 平台视频ID</span> 去重写视频、快照、任务日志。</span></div>
+          <div class="map-step"><span class="step-num">5</span><b>转写与洞察</b><span>字幕优先，必要时 ASR；B站代表评论写入评论表。</span></div>
+          <div class="map-step"><span class="step-num">6</span><b>文档沉淀</b><span>生成可读口播稿文档，供选题、拆稿、复盘继续使用。</span></div>
+        </div>
+        <div class="grid cols-2" style="margin-top: 18px;">
+          <article class="card">
+            <h3>统一字段模型</h3>
+            <ul>
+              <li><span class="code">平台</span>：B站、抖音、小红书。</li>
+              <li><span class="code">平台用户ID</span>：B站 MID / 抖音 SecUID / 小红书 user_id。</li>
+              <li><span class="code">平台视频ID</span>：BVID / aweme_id / note_id。</li>
+              <li><span class="code">是否持续跟踪</span>：日更读取的账号级开关。</li>
+            </ul>
+          </article>
+          <article class="card">
+            <h3>关键本地目录</h3>
+            <ul>
+              <li><span class="code">downloads/videos/</span>：B站视频与 postprocess 产物。</li>
+              <li><span class="code">downloads/douyin/</span>：抖音视频、metadata、transcript。</li>
+              <li><span class="code">downloads/xiaohongshu/</span>：小红书 note 资源包。</li>
+              <li><span class="code">downloads/manifests/</span>：所有长任务的第一排错入口。</li>
+            </ul>
+          </article>
+        </div>
+      </div>
+    </section>
+
+    <section id="platforms">
+      <div class="shell">
+        <div class="section-head">
+          <h2>平台路径</h2>
+          <p class="lead">每个平台保留独立入口和产物边界；跨平台总入口只负责编排，不把某个平台的异常藏进另一个平台。</p>
+        </div>
+        <div class="platforms">
+          <article class="platform bili">
+            <h3>B站</h3>
+            <p>日更使用 7 天滚动发布时间窗口，下载新 BVID，写视频、快照和任务日志。后处理读取最新下载 manifest，评论同步通过项目级 <span class="code">bilibili-comments</span>。</p>
+            <code class="cmd">python .\download_bili_following_latest.py --recent-days 7 --retries 1
+python .\postprocess_bili_videos.py --latest-download-manifest --model large-v3-turbo --device cuda
+python .\sync_bilibili_comments_to_feishu.py --latest-download-manifest --max-comment-table-rows 30</code>
+          </article>
+          <article class="platform douyin">
+            <h3>抖音</h3>
+            <p>从飞书读取抖音账号，CDP 打开页面发现最新视频，下载并可转写；同步后用补全脚本回填摘要、关键要点、可见评论和创作者指标。</p>
+            <code class="cmd">python .\download_douyin_latest.py --from-feishu --videos-per-creator 1 --transcribe --model large-v3-turbo --device cuda
+python .\sync_douyin_to_feishu.py --manifest &lt;manifest&gt;
+python .\enrich_douyin_feishu.py</code>
+          </article>
+          <article class="platform xhs">
+            <h3>小红书</h3>
+            <p>当前脚本实际调用活跃 <span class="code">xhs-video-home</span>：先从主页抽取最新视频笔记链接，再用资源下载 skill 生成 MP4、音频、metadata 和快照。</p>
+            <code class="cmd">python .\download_xiaohongshu_latest.py --from-feishu --videos-per-creator 1 --limit 20 --skill-timeout 600
+python .\sync_xiaohongshu_to_feishu.py --manifest &lt;manifest&gt;
+python .\postprocess_platform_videos.py --platform 小红书 --latest-xiaohongshu-download-manifest</code>
+          </article>
+        </div>
+      </div>
+    </section>
+
+    <section id="schedule">
+      <div class="shell">
+        <div class="section-head">
+          <h2>定时任务</h2>
+          <p class="lead">当前发现的 active automation 是用户级配置，不在仓库目录内。页面展示的是本机现状，不等同于仓库自带 cron 文件。</p>
+        </div>
+        <div class="timeline">
+          <aside class="schedule-box">
+            <div class="time">19:00</div>
+            <p><b>ACTIVE</b><br>每天运行一次：<span class="code">FREQ=DAILY;BYHOUR=19;BYMINUTE=0;BYSECOND=0</span></p>
+            <p>配置文件：<span class="code">C:\Users\PC\.codex\automations\bili-douyin-xiaohongshu-daily-update-check-display\automation.toml</span></p>
+          </aside>
+          <div class="run-list">
+            <div class="run-item"><b>任务身份</b><p><span class="code">id = bili-douyin-xiaohongshu-daily-update-check-display</span>，名称是 <span class="code">Bili Douyin Xiaohongshu daily update check</span>，运行目录限定为当前项目。</p></div>
+            <div class="run-item"><b>通用预检</b><p>每个平台段前运行 <span class="code">node .\.agents\skills\web-access\scripts\check-deps.mjs</span>，失败时作为浏览器/CDP 预检异常报告。</p></div>
+            <div class="run-item"><b>B站段</b><p>用 <span class="code">bili-daily-update-check</span>，抓 7 天滚动窗口；成功后跑后处理、agent 自读清洗口播稿写摘要/要点、发布文档，并做有界评论同步。</p></div>
+            <div class="run-item"><b>抖音段</b><p>下载最新 1 条并转写，随后同步入库、运行 <span class="code">enrich_douyin_feishu.py</span>，默认不跑全量评论，只保留可见评论限制说明。</p></div>
+            <div class="run-item"><b>小红书段</b><p>下载最新视频笔记，入库后用平台中性后处理和文档发布。默认不跑小红书评论，遇到风控、安全验证、无 MP4 等要停止并报告。</p></div>
+            <div class="notice"><b>维护注意：</b>当前 automation 与 <span class="code">chrome-daily-update-check</span> skill 文档仍出现旧名 <span class="code">xiaohongshu-home-video-download</span>，但源码 <span class="code">download_xiaohongshu_latest.py</span> 实际调用的是 <span class="code">.agents/skills/xhs-video-home/scripts/download_home_videos.py</span>；旧 skill 目录位于 <span class="code">.agents/skills/废弃/</span>。</div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <section id="skills">
+      <div class="shell">
+        <div class="section-head">
+          <h2>项目 Skills</h2>
+          <p class="lead">以下来自当前项目的 <span class="code">.agents/skills/*/SKILL.md</span> frontmatter 和说明。可用搜索框按平台、文件名或用途过滤。</p>
+        </div>
+        <div class="skills-panel">
+          <div class="skill-tools">
+            <input id="skillSearch" type="search" placeholder="搜索 skill、平台、用途或脚本名" aria-label="搜索 skill">
+            <button class="filter active" type="button" data-filter="all">全部</button>
+            <button class="filter" type="button" data-filter="daily">日更/编排</button>
+            <button class="filter" type="button" data-filter="bili">B站</button>
+            <button class="filter" type="button" data-filter="douyin">抖音</button>
+            <button class="filter" type="button" data-filter="xhs">小红书</button>
+            <button class="filter" type="button" data-filter="content">内容/文档</button>
+            <button class="filter" type="button" data-filter="deprecated">废弃</button>
+          </div>
+          <div class="skill-grid" id="skillGrid">
+            <article class="skill-card" data-tags="creator feishu all"><h3>add-creator-to-feishu</h3><p>从 B站、抖音、小红书主页 URL 解析创作者资料，去重后写入飞书 <span class="code">博主</span> 表。</p><div class="skill-meta"><span class="tag green">Feishu</span><span class="tag">creator</span></div><code>.agents/skills/add-creator-to-feishu</code></article>
+            <article class="skill-card" data-tags="daily bili all"><h3>bili-daily-update-check</h3><p>检查持续跟踪 B站账号最近 7 天新视频，下载、写视频表和任务日志，并接后处理、文档和有界评论同步。</p><div class="skill-meta"><span class="tag blue">B站</span><span class="tag green">daily</span></div><code>.agents/skills/bili-daily-update-check</code></article>
+            <article class="skill-card" data-tags="bili all"><h3>bili-following-latest</h3><p>B站关注/跟踪创作者批量下载主流程，负责读取飞书账号、下载最新视频、写视频表、快照和任务日志。</p><div class="skill-meta"><span class="tag blue">B站</span></div><code>.agents/skills/bili-following-latest</code></article>
+            <article class="skill-card" data-tags="bili comments all"><h3>bilibili-comments</h3><p>通过已登录 Chrome/CDP 导出 B站一级评论和二级回复，支持批量 JSONL，供代表评论入表和洞察字段使用。</p><div class="skill-meta"><span class="tag blue">B站</span><span class="tag">comments</span></div><code>.agents/skills/bilibili-comments</code></article>
+            <article class="skill-card" data-tags="bili favorite all"><h3>bilibili-favorite-links</h3><p>从 B站收藏夹、合集或可见视频卡片页面提取 BVID 和视频链接，输出本地 manifest，不直接下载或写飞书。</p><div class="skill-meta"><span class="tag blue">B站</span><span class="tag">favorite</span></div><code>.agents/skills/bilibili-favorite-links</code></article>
+            <article class="skill-card" data-tags="daily bili douyin xhs all"><h3>chrome-daily-update-check</h3><p>三平台日更编排说明，强调平台隔离、Chrome producer、Feishu 用户身份、文档化和评论边界。</p><div class="skill-meta"><span class="tag green">daily</span><span class="tag">orchestration</span></div><code>.agents/skills/chrome-daily-update-check</code></article>
+            <article class="skill-card" data-tags="douyin browser daily all"><h3>douyin-chrome-browser-manifest</h3><p>用 Chrome 插件生成抖音外部 manifest，收集创作者页视频卡片、公开元数据和下载器需要的媒体 URL。</p><div class="skill-meta"><span class="tag orange">抖音</span><span class="tag">Chrome</span></div><code>.agents/skills/douyin-chrome-browser-manifest</code></article>
+            <article class="skill-card" data-tags="douyin comments all"><h3>douyin-comments</h3><p>只通过已登录 Chrome/CDP 抓取抖音结构化评论，当前与日常下载/飞书同步隔离，缺登录态时直接中止。</p><div class="skill-meta"><span class="tag orange">抖音</span><span class="tag">comments</span></div><code>.agents/skills/douyin-comments</code></article>
+            <article class="skill-card" data-tags="douyin download all"><h3>douyin-download</h3><p>面向单条抖音视频 URL 的下载 skill，借助浏览器辅助 URL 提取并调用 yt-dlp 能力。</p><div class="skill-meta"><span class="tag orange">抖音</span><span class="tag">download</span></div><code>.agents/skills/douyin-download</code></article>
+            <article class="skill-card" data-tags="douyin favorite all"><h3>douyin-favorite-links</h3><p>从抖音主页、收藏、喜欢或可见页面提取视频 URL / aweme_id，生成后续下载计划用 manifest。</p><div class="skill-meta"><span class="tag orange">抖音</span><span class="tag">favorite</span></div><code>.agents/skills/douyin-favorite-links</code></article>
+            <article class="skill-card" data-tags="favorite bili douyin xhs feishu all"><h3>favorites-runner</h3><p>读取飞书 <span class="code">收藏</span> 表，调用各平台收藏链接提取器，去重、写状态、生成下载计划，并关联收藏与视频。</p><div class="skill-meta"><span class="tag">favorite</span><span class="tag green">Feishu</span></div><code>.agents/skills/favorites-runner</code></article>
+            <article class="skill-card" data-tags="content remix all"><h3>short-video-remix</h3><p>基于可读版口播稿做短视频二创改写，重做开头、案例、比喻和节奏。</p><div class="skill-meta"><span class="tag">content</span></div><code>.agents/skills/short-video-remix</code></article>
+            <article class="skill-card" data-tags="single bili douyin xhs feishu all"><h3>single-video-to-feishu</h3><p>给一条 B站/抖音/小红书视频链接，完成单条下载解析、入库、后处理、文档化和最终读回验证。</p><div class="skill-meta"><span class="tag green">single</span><span class="tag">Feishu</span></div><code>.agents/skills/single-video-to-feishu</code></article>
+            <article class="skill-card" data-tags="content docs transcript all"><h3>video-transcript-doc-writer</h3><p>读取本地清洗转写稿，生成 <span class="code">publish_transcript_docs_to_feishu.py</span> 需要的 curation JSON 和可读口播稿章节。</p><div class="skill-meta"><span class="tag">docs</span><span class="tag">transcript</span></div><code>.agents/skills/video-transcript-doc-writer</code></article>
+            <article class="skill-card" data-tags="browser cdp all"><h3>web-access</h3><p>低层 Chrome/CDP 网页访问工具。当前总入口默认用它的 <span class="code">check-deps.mjs</span> 做浏览器预检和代理刷新。</p><div class="skill-meta"><span class="tag">CDP</span><span class="tag green">preflight</span></div><code>.agents/skills/web-access</code></article>
+            <article class="skill-card" data-tags="xhs download all"><h3>xhs-video-home</h3><p>小红书主页最新视频下载入口：主页候选链接提取、资源包下载、metadata、音频、快照与 run manifest。</p><div class="skill-meta"><span class="tag carmine">小红书</span><span class="tag">active</span></div><code>.agents/skills/xhs-video-home</code></article>
+            <article class="skill-card" data-tags="xhs links all"><h3>xhs-video-links</h3><p>通过登录态 Chrome/CDP 从小红书用户主页提取可见视频/笔记链接，保留必要的当前页面参数供下载使用。</p><div class="skill-meta"><span class="tag carmine">小红书</span><span class="tag">links</span></div><code>.agents/skills/xhs-video-links</code></article>
+            <article class="skill-card" data-tags="xhs download all"><h3>xhs-video-resource-download</h3><p>调用本地 XHS-Downloader 为小红书笔记生成资源包：MP4、音频、ffprobe 元数据、哈希和 manifest。</p><div class="skill-meta"><span class="tag carmine">小红书</span><span class="tag">resource</span></div><code>.agents/skills/xhs-video-resource-download</code></article>
+            <article class="skill-card" data-tags="xhs favorite all"><h3>xiaohongshu-favorite-links</h3><p>从小红书收藏、喜欢、合集或可见卡片页面提取 note URL / note_id，输出已清理敏感参数的 manifest。</p><div class="skill-meta"><span class="tag carmine">小红书</span><span class="tag">favorite</span></div><code>.agents/skills/xiaohongshu-favorite-links</code></article>
+            <article class="skill-card deprecated" data-tags="deprecated xhs all"><h3>xiaohongshu-home-video-download</h3><p>旧小红书主页视频下载 skill，当前在 <span class="code">.agents/skills/废弃/</span> 下。活跃入口应看 <span class="code">xhs-video-home</span>。</p><div class="skill-meta"><span class="tag red">deprecated</span><span class="tag carmine">小红书</span></div><code>.agents/skills/废弃/xiaohongshu-home-video-download</code></article>
+            <article class="skill-card deprecated" data-tags="deprecated xhs comments all"><h3>xiaohongshu-video-comments-download</h3><p>旧小红书评论下载 skill，当前已废弃；日更自动化默认不跑小红书全量评论。</p><div class="skill-meta"><span class="tag red">deprecated</span><span class="tag">comments</span></div><code>.agents/skills/废弃/xiaohongshu-video-comments-download</code></article>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <section id="sources">
+      <div class="shell">
+        <div class="section-head">
+          <h2>依据文件</h2>
+          <p class="lead">本页没有读取或展示 cookie、token、真实飞书密钥。内容依据本地可见配置、文档、脚本常量、参数和 skill 描述整理。</p>
+        </div>
+        <div class="source-list">
+          <code>README.md</code>
+          <code>项目说明文档.md</code>
+          <code>download_all_platform_latest.py</code>
+          <code>download_bili_following_latest.py</code>
+          <code>download_douyin_latest.py</code>
+          <code>download_xiaohongshu_latest.py</code>
+          <code>postprocess_platform_videos.py</code>
+          <code>publish_transcript_docs_to_feishu.py</code>
+          <code>platform_schema.py</code>
+          <code>.agents/skills/*/SKILL.md</code>
+          <code>.agents/skills/chrome-daily-update-check/references/runbook.md</code>
+          <code>C:\Users\PC\.codex\automations\bili-douyin-xiaohongshu-daily-update-check-display\automation.toml</code>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <footer>
+    <div class="shell">
+      <p>维护原则：平台流程隔离、manifest 可追踪、错误不静默、真实配置不入库。新增或改变关键技术栈、定时任务、skill 路由时，应同步更新项目文档和 AGENTS.md。</p>
+    </div>
+  </footer>
+
+  <script>
+    const search = document.getElementById("skillSearch");
+    const buttons = Array.from(document.querySelectorAll(".filter"));
+    const cards = Array.from(document.querySelectorAll(".skill-card"));
+    let active = "all";
+
+    function applyFilter() {
+      const term = (search.value || "").trim().toLowerCase();
+      cards.forEach((card) => {
+        const tags = card.dataset.tags || "";
+        const haystack = card.textContent.toLowerCase() + " " + tags;
+        const matchesTag = active === "all" || tags.includes(active);
+        const matchesSearch = !term || haystack.includes(term);
+        card.style.display = matchesTag && matchesSearch ? "" : "none";
+      });
+    }
+
+    buttons.forEach((button) => {
+      button.addEventListener("click", () => {
+        active = button.dataset.filter;
+        buttons.forEach((item) => item.classList.toggle("active", item === button));
+        applyFilter();
+      });
+    });
+
+    search.addEventListener("input", applyFilter);
+  </script>
+</body>
+</html>
