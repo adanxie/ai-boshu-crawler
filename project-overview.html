@@ -578,6 +578,93 @@
       font-size: 14px;
     }
 
+    .dependency-grid {
+      display: grid;
+      grid-template-columns: repeat(4, minmax(0, 1fr));
+      gap: 12px;
+    }
+
+    .dependency-card {
+      min-height: 188px;
+      padding: 17px;
+      border: 1px solid var(--line);
+      background: #fff;
+      box-shadow: 5px 5px 0 rgba(22, 21, 19, 0.9);
+      display: grid;
+      align-content: start;
+      gap: 10px;
+    }
+
+    .dependency-card h3 {
+      margin: 0;
+      font-family: var(--display);
+      font-size: 18px;
+    }
+
+    .dependency-card p {
+      margin: 0;
+      color: var(--muted);
+      font-size: 13px;
+      line-height: 1.62;
+    }
+
+    .dep-icon {
+      width: 32px;
+      height: 32px;
+      display: grid;
+      place-items: center;
+      border: 1px solid var(--line-strong);
+      background: var(--green-soft);
+      font-family: var(--mono);
+      font-weight: 800;
+      font-size: 12px;
+    }
+
+    .setup-steps {
+      counter-reset: setup;
+      display: grid;
+      gap: 12px;
+    }
+
+    .setup-steps.continue {
+      counter-reset: setup 4;
+    }
+
+    .setup-step {
+      counter-increment: setup;
+      display: grid;
+      grid-template-columns: 54px minmax(0, 1fr);
+      gap: 15px;
+      padding: 18px;
+      border: 1px solid var(--line);
+      background: rgba(255, 255, 255, 0.9);
+    }
+
+    .setup-step::before {
+      content: counter(setup, decimal-leading-zero);
+      width: 42px;
+      height: 42px;
+      display: grid;
+      place-items: center;
+      background: var(--ink);
+      color: #fff;
+      font-family: var(--mono);
+      font-weight: 800;
+    }
+
+    .setup-step h3 {
+      margin: 0 0 7px;
+      font-family: var(--display);
+      font-size: 19px;
+    }
+
+    .setup-step p {
+      margin: 0;
+      color: var(--muted);
+      font-size: 14px;
+      line-height: 1.68;
+    }
+
     .skills-panel {
       border: 1px solid var(--line-strong);
       background: var(--panel);
@@ -701,6 +788,7 @@
       .grid.cols-3,
       .grid.cols-2,
       .platforms,
+      .dependency-grid,
       .source-list {
         grid-template-columns: 1fr;
       }
@@ -804,6 +892,8 @@
       <a href="#functions">主要功能</a>
       <a href="#workflow">工作流程</a>
       <a href="#platforms">平台路径</a>
+      <a href="#dependencies">项目依赖</a>
+      <a href="#deployment">部署步骤</a>
       <a href="#schedule">定时任务</a>
       <a href="#skills">Skills</a>
       <a href="#sources">依据文件</a>
@@ -936,6 +1026,90 @@ python .\postprocess_platform_videos.py --platform 小红书 --latest-xiaohongsh
       </div>
     </section>
 
+    <section id="dependencies">
+      <div class="shell">
+        <div class="section-head">
+          <h2>项目依赖</h2>
+          <p class="lead">当前仓库没有检测到 <span class="code">requirements.txt</span>、<span class="code">pyproject.toml</span> 或 <span class="code">package.json</span> 这类统一依赖清单；真实依赖主要来自外部 CLI、本地浏览器状态、飞书配置和项目级 skills。</p>
+        </div>
+        <div class="dependency-grid">
+          <article class="dependency-card">
+            <span class="dep-icon">PY</span>
+            <h3>Python 运行时</h3>
+            <p>项目主入口是根目录 Python 脚本。Windows 下建议启用 UTF-8 输出，脚本内部也会设置 <span class="code">PYTHONUTF8=1</span> 和 <span class="code">PYTHONIOENCODING=utf-8</span>。</p>
+            <div class="tagline"><span class="tag">python</span><span class="tag">stdlib-heavy</span></div>
+          </article>
+          <article class="dependency-card">
+            <span class="dep-icon">FS</span>
+            <h3>飞书 / lark-cli</h3>
+            <p>所有 Base、Doc 写入依赖 <span class="code">lark-cli</span> 和本地 <span class="code">feishu-base-config.json</span>。真实 token 与 profile 只留本机，不进页面、不进提交。</p>
+            <div class="tagline"><span class="tag green">lark-cli</span><span class="tag">--as user</span></div>
+          </article>
+          <article class="dependency-card">
+            <span class="dep-icon">AV</span>
+            <h3>媒体处理工具</h3>
+            <p>下载、转码、抽音频、探测媒体依赖 <span class="code">ffmpeg</span>、<span class="code">ffprobe</span>、<span class="code">yt-dlp</span> 或 B站下载后端；ASR 后处理依赖 Whisper。</p>
+            <div class="tagline"><span class="tag orange">ffmpeg</span><span class="tag">whisper</span></div>
+          </article>
+          <article class="dependency-card">
+            <span class="dep-icon">GPU</span>
+            <h3>ASR 计算环境</h3>
+            <p>默认转写模型是 <span class="code">large-v3-turbo</span>，设备偏向 <span class="code">cuda</span>。没有可用 GPU 时需要显式切换 CPU 或降低批量。</p>
+            <div class="tagline"><span class="tag">CUDA</span><span class="tag">CPU fallback</span></div>
+          </article>
+          <article class="dependency-card">
+            <span class="dep-icon">JS</span>
+            <h3>Node.js 工具链</h3>
+            <p>B站评论、抖音/小红书浏览器 helper、web-access 预检等脚本依赖 Node.js。跨平台总入口默认会调用 <span class="code">check-deps.mjs</span>。</p>
+            <div class="tagline"><span class="tag">node</span><span class="tag">mjs helpers</span></div>
+          </article>
+          <article class="dependency-card">
+            <span class="dep-icon">CH</span>
+            <h3>Chrome 登录态 / CDP</h3>
+            <p>抖音、小红书和部分评论流程依赖已登录 Chrome 与远程调试端口。项目通过 <span class="code">web-access</span> 或 Chrome 插件路径读取动态页面。</p>
+            <div class="tagline"><span class="tag blue">Chrome</span><span class="tag">CDP</span></div>
+          </article>
+          <article class="dependency-card">
+            <span class="dep-icon">XHS</span>
+            <h3>XHS-Downloader</h3>
+            <p>小红书资源打包依赖本地 <span class="code">JoeanAmier/XHS-Downloader</span>，当前脚本默认查找 <span class="code">E:\projects\codexProjects\test\XHS-Downloader</span>。</p>
+            <div class="tagline"><span class="tag carmine">小红书</span><span class="tag">resource pack</span></div>
+          </article>
+          <article class="dependency-card">
+            <span class="dep-icon">SK</span>
+            <h3>项目级 skills</h3>
+            <p><span class="code">.agents/skills/</span> 是可执行工作流说明和辅助脚本来源。日更、评论、收藏、单条入库和口播稿整理都依赖这里的约定。</p>
+            <div class="tagline"><span class="tag green">19 active</span><span class="tag red">2 deprecated</span></div>
+          </article>
+        </div>
+        <div class="notice" style="margin-top: 18px;"><b>依赖缺口：</b>仓库当前没有统一安装脚本或锁文件。新机器部署时要用下面的步骤逐项验证，而不是假设 <span class="code">pip install -r requirements.txt</span> 就能完成。</div>
+      </div>
+    </section>
+
+    <section id="deployment">
+      <div class="shell">
+        <div class="section-head">
+          <h2>部署步骤</h2>
+          <p class="lead">这个项目本质是本地工作台加用户级 Codex automation，不是一个常驻 Web 服务。部署目标是让脚本、浏览器、飞书权限、skills 和定时任务在同一台机器上可复现。</p>
+        </div>
+        <div class="grid cols-2">
+          <div class="setup-steps">
+            <div class="setup-step"><div><h3>准备仓库与本机配置</h3><p>进入 <span class="code">E:\projects\codexProjects\AI博主爬取</span>，从 <span class="code">feishu-base-config.example.json</span> 建立本机 <span class="code">feishu-base-config.json</span>，填入 Base、table_id、profile。真实配置只留本机。</p></div></div>
+            <div class="setup-step"><div><h3>安装并验证外部命令</h3><p>确保 <span class="code">python</span>、<span class="code">node</span>、<span class="code">lark-cli</span>、<span class="code">ffmpeg</span>、<span class="code">ffprobe</span>、<span class="code">yt-dlp</span>、Whisper 可在当前 PowerShell 里直接调用。</p></div></div>
+            <div class="setup-step"><div><h3>准备浏览器登录态</h3><p>用本机 Chrome 登录 B站、抖音、小红书，并开启可被项目脚本连接的调试端口。先运行 <span class="code">node .\.agents\skills\web-access\scripts\check-deps.mjs</span> 做环境门禁。</p></div></div>
+            <div class="setup-step"><div><h3>验证飞书写入身份</h3><p>用 <span class="code">lark-cli</span> 检查配置中的 profile 是否能以用户身份读写 Base 和 Docs。失败时先修复授权，不要让采集脚本带着无效身份继续跑。</p></div></div>
+          </div>
+          <div class="setup-steps continue">
+            <div class="setup-step"><div><h3>按平台做小范围 dry-run</h3><p>先跑 <span class="code">python .\download_all_platform_latest.py --platform all --dry-run</span>，或按平台限制 <span class="code">--max-creators 1</span>、<span class="code">--max-total-videos 1</span> 验证输入和去重逻辑。</p></div></div>
+            <div class="setup-step"><div><h3>跑一次受控端到端</h3><p>用 <span class="code">python .\download_all_platform_latest.py --platform all --bili-recent-days 7 --postprocess --postprocess-max-videos 1</span> 验证下载、入库、后处理和 manifest 生成。</p></div></div>
+            <div class="setup-step"><div><h3>启用每日任务</h3><p>当前本机 active automation 位于 <span class="code">C:\Users\PC\.codex\automations\bili-douyin-xiaohongshu-daily-update-check-display\automation.toml</span>，每天 19:00 从当前项目目录运行。迁移到新机器时需要建立等价的用户级 automation。</p></div></div>
+            <div class="setup-step"><div><h3>发布总览页面</h3><p><span class="code">project-overview.html</span> 是静态 HTML，不需要 dev server。用浏览器直接打开即可；如果要共享，可把该单文件放到任意静态站点或内部文档附件。</p></div></div>
+          </div>
+        </div>
+        <div class="notice" style="margin-top: 18px;"><b>验收口径：</b>每次部署或迁移后，看 <span class="code">downloads/manifests/</span> 是否出现平台 download/sync/postprocess manifest，再读飞书 <span class="code">视频</span>、<span class="code">视频评论</span>、<span class="code">爬取任务日志</span> 表确认写入。</div>
+      </div>
+    </section>
+
     <section id="schedule">
       <div class="shell">
         <div class="section-head">
@@ -1013,6 +1187,7 @@ python .\postprocess_platform_videos.py --platform 小红书 --latest-xiaohongsh
         <div class="source-list">
           <code>README.md</code>
           <code>项目说明文档.md</code>
+          <code>feishu-base-config.example.json</code>
           <code>download_all_platform_latest.py</code>
           <code>download_bili_following_latest.py</code>
           <code>download_douyin_latest.py</code>
@@ -1020,6 +1195,7 @@ python .\postprocess_platform_videos.py --platform 小红书 --latest-xiaohongsh
           <code>postprocess_platform_videos.py</code>
           <code>publish_transcript_docs_to_feishu.py</code>
           <code>platform_schema.py</code>
+          <code>.agents/skills/xhs-video-home/scripts/download_resource_pack.py</code>
           <code>.agents/skills/*/SKILL.md</code>
           <code>.agents/skills/chrome-daily-update-check/references/runbook.md</code>
           <code>C:\Users\PC\.codex\automations\bili-douyin-xiaohongshu-daily-update-check-display\automation.toml</code>
