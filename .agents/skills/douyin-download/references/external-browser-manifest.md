@@ -59,4 +59,3 @@ If the stream URL is missing, the Python script can still fall back to its inter
 ```powershell
 python .\download_douyin_latest.py --from-feishu --videos-per-creator 1 --external-browser-manifest downloads\manifests\douyin-chrome-browser-results.json --transcribe --model large-v3-turbo --device cuda
 ```
-

@@ -15,6 +15,7 @@ lark-auth-qrcode.png
 
 # Runtime state
 .codex/
+.tmp/
 .tmp-lark/
 *.log
 *.err.log
