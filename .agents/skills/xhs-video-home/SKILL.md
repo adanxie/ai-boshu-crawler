@@ -16,6 +16,8 @@ The skill is self-contained under `xhs-video-home/scripts`:
 ## Preconditions
 
 - Chrome must already be running with the user's Xiaohongshu login state and DevTools on port `9222`.
+- The Python environment must provide `websocket-client`; the skill uses a target-scoped raw CDP connection.
+- The skill creates and closes its own background tab. It does not initialize, reuse, or close pre-existing user tabs.
 - Do not print, export, or persist cookies.
 - Current signed note URLs are used only for download. Persisted manifests remove `xsec_token`.
 - If Xiaohongshu shows security verification, request-too-frequent, or repeated no-MP4 results, stop and report the manifest path. Do not retry-loop.

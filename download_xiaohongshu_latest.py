@@ -287,6 +287,7 @@ def summary_from_home_video_manifest(manifest_path, *, skip_download):
         "manifest": str(manifest_path),
         "selection_strategy": item.get("selection_strategy") or payload.get("selection_strategy"),
         "selected_profile_rank": item.get("selected_profile_rank") or item.get("profile_rank"),
+        "browser_driver": (payload.get("skill") or {}).get("browser_driver"),
     }
 
 
@@ -431,6 +432,7 @@ def build_entry(creator, skill_result, index, *, dry_run, skipped_existing=False
         "inferred_created_at": snapshot.get("inferred_created_at"),
         "selection_strategy": snapshot.get("selection_strategy"),
         "selected_profile_rank": snapshot.get("selected_profile_rank"),
+        "browser_driver": summary.get("browser_driver"),
         "dry_run": dry_run,
         "skipped_existing": skipped_existing,
     }
@@ -693,6 +695,7 @@ def main():
             "name": "xhs-video-home",
             "script": str(HOME_VIDEO_SKILL_SCRIPT),
             "mode": "external-browser-manifest" if args.external_browser_manifest else ("skip-download" if args.dry_run else "download"),
+            "browser_driver": "external-browser-manifest" if args.external_browser_manifest else "target-scoped-raw-cdp",
         },
         "external_browser_manifest": str(Path(args.external_browser_manifest).resolve()) if args.external_browser_manifest else None,
         "creators": creators,

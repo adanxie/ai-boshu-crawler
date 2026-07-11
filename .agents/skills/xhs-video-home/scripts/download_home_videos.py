@@ -4,7 +4,6 @@
 from __future__ import annotations
 
 import argparse
-import importlib.util
 import json
 import os
 import re
@@ -15,14 +14,12 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import parse_qsl, urlencode, urljoin, urlsplit, urlunsplit
 
-from playwright.sync_api import TimeoutError as PlaywrightTimeoutError
-from playwright.sync_api import sync_playwright
+from cdp_page import CdpPage, CdpTimeoutError
 
 
 SCRIPT_DIR = Path(__file__).resolve().parent
 SKILL_DIR = SCRIPT_DIR.parent
 ROOT = SKILL_DIR.parents[2]
-LINK_SCRIPT = SCRIPT_DIR / "get_xhs_video_links.py"
 RESOURCE_SCRIPT = SCRIPT_DIR / "download_resource_pack.py"
 DEFAULT_OUT_ROOT = ROOT / "downloads" / "xiaohongshu-home"
 MANIFEST_ROOT = ROOT / "downloads" / "manifests"
@@ -141,22 +138,6 @@ def note_created_at_iso(note_id: str) -> str | None:
     return datetime.fromtimestamp(ms / 1000).isoformat()
 
 
-def load_link_module():
-    if not LINK_SCRIPT.exists():
-        raise FileNotFoundError(f"link helper not found: {LINK_SCRIPT}")
-    spec = importlib.util.spec_from_file_location("xhs_video_home_links", LINK_SCRIPT)
-    if not spec or not spec.loader:
-        raise RuntimeError(f"Could not load link helper: {LINK_SCRIPT}")
-    module = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(module)
-    return module
-
-
-def browser_from_cdp(playwright, cdp_url: str | None):
-    link_module = load_link_module()
-    return playwright.chromium.connect_over_cdp(link_module.resolve_cdp_url(cdp_url))
-
-
 def collect_profile_candidates(page, profile_url: str, profile_limit: int) -> list[dict[str, Any]]:
     last_error: Exception | None = None
     for attempt in range(2):
@@ -164,10 +145,10 @@ def collect_profile_candidates(page, profile_url: str, profile_limit: int) -> li
         try:
             page.wait_for_selector("a[href*='/explore/'],a[href*='/discovery/item/']", state="attached", timeout=30000)
             break
-        except PlaywrightTimeoutError as exc:
+        except CdpTimeoutError as exc:
             last_error = exc
             try:
-                body_text = page.locator("body").inner_text(timeout=1500)
+                body_text = page.body_text(timeout_ms=1500)
             except Exception:
                 body_text = ""
             if STOP_SIGNAL_RE.search(f"{page.url}\n{body_text}") or attempt == 1:
@@ -272,17 +253,11 @@ def order_candidates(
 
 
 def collect_candidates(args: argparse.Namespace, profile_url: str) -> tuple[list[dict[str, Any]], str]:
-    with sync_playwright() as playwright:
-        browser = browser_from_cdp(playwright, args.cdp_url)
-        context = browser.contexts[0] if browser.contexts else browser.new_context()
-        page = context.new_page()
+    with CdpPage.open(args.cdp_url) as page:
         page.set_default_timeout(30000)
-        try:
-            raw = collect_profile_candidates(page, profile_url, args.profile_limit)
-            ordered, strategy = order_candidates(raw, profile_order=args.profile_order, all_notes=args.all_notes)
-            return ordered, strategy
-        finally:
-            page.close()
+        raw = collect_profile_candidates(page, profile_url, args.profile_limit)
+        ordered, strategy = order_candidates(raw, profile_order=args.profile_order, all_notes=args.all_notes)
+        return ordered, strategy
 
 
 def verify_candidate_url(profile_url: str, candidate: dict[str, Any], args: argparse.Namespace) -> tuple[str, str]:
@@ -290,45 +265,39 @@ def verify_candidate_url(profile_url: str, candidate: dict[str, Any], args: argp
         return candidate["note_url"], "dom"
 
     note_id = candidate["note_id"]
-    with sync_playwright() as playwright:
-        browser = browser_from_cdp(playwright, args.cdp_url)
-        context = browser.contexts[0] if browser.contexts else browser.new_context()
-        page = context.new_page()
+    with CdpPage.open(args.cdp_url) as page:
         page.set_default_timeout(30000)
+        page.goto(profile_url, wait_until="domcontentloaded")
+        page.wait_for_selector("a[href*='/explore/'],a[href*='/discovery/item/']", state="attached", timeout=30000)
+        rect = page.evaluate(
+            """
+            (noteId) => {
+                const anchor = Array.from(document.querySelectorAll('a[href*="/explore/"],a[href*="/discovery/item/"]'))
+                    .find((item) => (item.href || item.getAttribute("href") || "").includes(noteId));
+                if (!anchor) return null;
+                const card = anchor.closest(".note-item, section, div") || anchor.parentElement || anchor;
+                card.scrollIntoView({ block: "center", inline: "center" });
+                const cardRect = card.getBoundingClientRect();
+                return {
+                    x: cardRect.left + cardRect.width / 2,
+                    y: cardRect.top + Math.min(cardRect.height / 2, 160),
+                };
+            }
+            """,
+            note_id,
+        )
+        if not rect:
+            return candidate["note_url"], "dom_fallback_no_card"
+        page.wait_for_timeout(300)
+        page.mouse.click(rect["x"], rect["y"])
         try:
-            page.goto(profile_url, wait_until="domcontentloaded")
-            page.wait_for_selector("a[href*='/explore/'],a[href*='/discovery/item/']", state="attached", timeout=30000)
-            rect = page.evaluate(
-                """
-                (noteId) => {
-                    const anchor = Array.from(document.querySelectorAll('a[href*="/explore/"],a[href*="/discovery/item/"]'))
-                        .find((item) => (item.href || item.getAttribute("href") || "").includes(noteId));
-                    if (!anchor) return null;
-                    const card = anchor.closest(".note-item, section, div") || anchor.parentElement || anchor;
-                    card.scrollIntoView({ block: "center", inline: "center" });
-                    const cardRect = card.getBoundingClientRect();
-                    return {
-                        x: cardRect.left + cardRect.width / 2,
-                        y: cardRect.top + Math.min(cardRect.height / 2, 160),
-                    };
-                }
-                """,
-                note_id,
-            )
-            if not rect:
-                return candidate["note_url"], "dom_fallback_no_card"
-            page.wait_for_timeout(300)
-            page.mouse.click(rect["x"], rect["y"])
-            try:
-                page.wait_for_url(re.compile(rf".*{re.escape(note_id)}.*"), timeout=15000)
-            except PlaywrightTimeoutError:
-                page.wait_for_timeout(1000)
-            current_url = page.url
-            if note_id in current_url:
-                return current_url, "click"
-            return candidate["note_url"], "dom_fallback_after_click"
-        finally:
-            page.close()
+            page.wait_for_url(re.compile(rf".*{re.escape(note_id)}.*"), timeout=15000)
+        except CdpTimeoutError:
+            page.wait_for_timeout(1000)
+        current_url = page.url
+        if note_id in current_url:
+            return current_url, "click"
+        return candidate["note_url"], "dom_fallback_after_click"
 
 
 def list_media_files(note_dir: Path) -> list[dict[str, Any]]:
@@ -638,6 +607,7 @@ def main() -> int:
             "name": "xhs-video-home",
             "script": str(Path(__file__).resolve()),
             "mode": "skip-download" if args.dry_run else "download",
+            "browser_driver": "target-scoped-raw-cdp",
             "resource_script": str(RESOURCE_SCRIPT),
         },
         "started_at": now_str(),

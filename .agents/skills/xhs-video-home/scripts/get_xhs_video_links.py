@@ -1,21 +1,11 @@
 import argparse
-import json
 import re
-from urllib.error import HTTPError, URLError
 from urllib.parse import urljoin
-from urllib.request import ProxyHandler, build_opener
 
-from playwright.sync_api import TimeoutError as PlaywrightTimeoutError
-from playwright.sync_api import sync_playwright
+from cdp_page import CdpPage, CdpTimeoutError
 
 
-DEFAULT_CDP_CANDIDATES = [
-    "http://127.0.0.1:9222",
-    "http://[::1]:9222",
-    "http://localhost:9222",
-]
 EXPLORE_URL_RE = re.compile(r"/explore/([^/?#]+)")
-URL_OPENER = build_opener(ProxyHandler({}))
 
 
 def note_id_from_url(url: str) -> str | None:
@@ -37,36 +27,7 @@ def unique_note_links(links: list[str]) -> list[str]:
     return result
 
 
-def resolve_cdp_url(cdp_url: str | None) -> str:
-    if cdp_url and (cdp_url.startswith("ws://") or cdp_url.startswith("wss://")):
-        return cdp_url
-
-    candidates = [cdp_url] if cdp_url else DEFAULT_CDP_CANDIDATES
-    failures: list[str] = []
-
-    for candidate in candidates:
-        if not candidate:
-            continue
-        try:
-            with URL_OPENER.open(candidate.rstrip("/") + "/json/version", timeout=3) as response:
-                payload = json.load(response)
-        except (HTTPError, OSError, URLError, json.JSONDecodeError) as exc:
-            failures.append(f"{candidate}: {exc}")
-            continue
-
-        websocket_url = payload.get("webSocketDebuggerUrl")
-        if websocket_url:
-            return websocket_url
-        failures.append(f"{candidate}: missing webSocketDebuggerUrl")
-
-    raise RuntimeError(
-        "No usable Chrome DevTools endpoint found. Start Chrome with --remote-debugging-port=9222.\n"
-        + "\n".join(failures)
-    )
-
-
 def collect_explore_links(page, count: int) -> list[str]:
-    page.wait_for_load_state("domcontentloaded")
     page.wait_for_selector("a[href*='/explore/']", state="attached", timeout=30000)
     page.wait_for_timeout(1500)
     page.evaluate("window.scrollTo(0, 0)")
@@ -126,15 +87,24 @@ def click_note_card(page, note_id: str) -> None:
 
 
 def close_detail_if_open(page) -> None:
-    for selector in (".close > .reds-icon", ".close", "[aria-label='关闭']", "[aria-label='Close']"):
-        try:
-            locator = page.locator(selector).first
-            if locator.count() and locator.is_visible(timeout=800):
-                locator.click()
-                page.wait_for_timeout(500)
-                return
-        except PlaywrightTimeoutError:
-            continue
+    clicked = page.evaluate(
+        """
+        (selectors) => {
+            for (const selector of selectors) {
+                const element = document.querySelector(selector);
+                if (!element) continue;
+                const rect = element.getBoundingClientRect();
+                if (rect.width <= 0 || rect.height <= 0) continue;
+                element.click();
+                return true;
+            }
+            return false;
+        }
+        """,
+        [".close > .reds-icon", ".close", "[aria-label='关闭']", "[aria-label='Close']"],
+    )
+    if clicked:
+        page.wait_for_timeout(500)
 
 
 def verify_links_by_click(page, links: list[str]) -> list[str]:
@@ -149,7 +119,7 @@ def verify_links_by_click(page, links: list[str]) -> list[str]:
         try:
             click_note_card(page, note_id)
             page.wait_for_url(re.compile(rf".*/explore/{re.escape(note_id)}.*"), timeout=15000)
-        except PlaywrightTimeoutError:
+        except CdpTimeoutError:
             page.wait_for_timeout(1000)
 
         current_url = page.url
@@ -175,23 +145,16 @@ def parse_args():
 def main():
     args = parse_args()
 
-    with sync_playwright() as playwright:
-        browser = playwright.chromium.connect_over_cdp(resolve_cdp_url(args.cdp_url))
-        context = browser.contexts[0] if browser.contexts else browser.new_context()
-        page = context.new_page()
+    with CdpPage.open(args.cdp_url) as page:
         page.set_default_timeout(30000)
+        page.goto(args.profile_url, wait_until="domcontentloaded")
+        links = collect_explore_links(page, args.count)
 
-        try:
-            page.goto(args.profile_url, wait_until="domcontentloaded")
-            links = collect_explore_links(page, args.count)
+        if not args.no_verify_click:
+            links = verify_links_by_click(page, links)
 
-            if not args.no_verify_click:
-                links = verify_links_by_click(page, links)
-
-            for index, link in enumerate(links, start=1):
-                print(f"{index}. {link}")
-        finally:
-            page.close()
+        for index, link in enumerate(links, start=1):
+            print(f"{index}. {link}")
 
 
 if __name__ == "__main__":
