@@ -54,13 +54,14 @@ python .agents\skills\xhs-video-home\scripts\download_home_videos.py "PROFILE_UR
 - If no reliable video markers are visible, the fallback is `note_id_timestamp_desc`.
 - The note timestamp is inferred from the first 8 hex characters of the note id. This avoids treating pinned older works as latest.
 - `--profile-order` uses raw visible profile order and should only be used when explicitly requested.
+- The runner inspects the first three profile cards by default. This covers a pinned older note plus up to two same-day posts without scanning deep into the profile.
 - The runner is bounded by `--profile-limit` and tries later candidates only until `--count` successful video downloads are produced.
 
 ## Common Options
 
 - `--count N`: number of videos to output; default is `1`.
 - `--index N`: start from the Nth selected latest candidate; default is `1`.
-- `--profile-limit N`: number of profile cards to inspect; default is `20`.
+- `--profile-limit N`: number of profile cards to inspect; default is `3`.
 - `--profile-order`: use raw profile order instead of timestamp sorting.
 - `--skip-download`: write selection manifest only.
 - `--no-verify-click`: use DOM note URLs without clicking cards to refresh signed parameters.

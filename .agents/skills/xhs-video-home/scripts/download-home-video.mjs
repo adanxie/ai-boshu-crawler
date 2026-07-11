@@ -14,7 +14,7 @@ Options:
   --output <dir>          Exact creator output root
   --count <n>             Number of successful videos to output. Default: 1
   --index <n>             Start from the nth selected latest candidate. Default: 1
-  --limit <n>             Profile notes to inspect. Default: 20
+  --limit <n>             Profile notes to inspect. Default: 3
   --profile-order         Use raw profile order instead of note-id time sorting
   --skip-download         Write selection manifest without downloading media
   --cdp-url <url>         Chrome DevTools HTTP or websocket URL
@@ -27,7 +27,7 @@ function parseArgs(argv) {
   const opts = {
     count: "1",
     index: "1",
-    limit: "20",
+    limit: "3",
     pass: [],
   };
   for (let i = 0; i < argv.length; i += 1) {

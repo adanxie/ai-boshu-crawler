@@ -553,7 +553,7 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("profile", help="Xiaohongshu profile URL or user id")
     parser.add_argument("--count", type=int, default=1, help="Number of successful videos to output.")
     parser.add_argument("--index", type=int, default=1, help="Start from the nth selected latest candidate.")
-    parser.add_argument("--profile-limit", "--limit", dest="profile_limit", type=int, default=20)
+    parser.add_argument("--profile-limit", "--limit", dest="profile_limit", type=int, default=3)
     parser.add_argument("--profile-order", action="store_true", help="Use raw profile order instead of note-id timestamp sorting.")
     parser.add_argument("--all-notes", action="store_true", help="Do not prefer visible video-marked cards.")
     parser.add_argument("--output-root", default=str(DEFAULT_OUT_ROOT), help="Root containing creator folders.")

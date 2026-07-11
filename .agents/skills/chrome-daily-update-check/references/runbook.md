@@ -108,7 +108,7 @@ Publish transcript docs for new rows with transcripts. Use curation JSON when pr
 ## 5. Xiaohongshu Section
 
 ```powershell
-python .\download_xiaohongshu_latest.py --from-feishu --videos-per-creator 1 --limit 20 --skill-timeout 600
+python .\download_xiaohongshu_latest.py --from-feishu --videos-per-creator 1 --limit 3 --skill-timeout 600
 ```
 
 This is the default Xiaohongshu route. It calls the active merged `xiaohongshu-home-video-download` skill, whose wrapper combines `xhs-video-links` profile-note extraction and `xhs-video-resource-download` resource packaging. Do not use the old `collectXiaohongshuChromeVideoManifest` / `--external-browser-manifest` helper unless explicitly debugging that legacy path.

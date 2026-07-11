@@ -431,7 +431,7 @@ def parse_args():
     parser.add_argument("--xiaohongshu-videos-per-creator", type=int, default=1)
     parser.add_argument("--xiaohongshu-max-creators", type=int, default=None)
     parser.add_argument("--xiaohongshu-max-total-videos", type=int, default=None)
-    parser.add_argument("--xiaohongshu-profile-limit", type=int, default=20)
+    parser.add_argument("--xiaohongshu-profile-limit", type=int, default=3)
     parser.add_argument("--xiaohongshu-profile-order", action="store_true")
     parser.add_argument("--xiaohongshu-skill-timeout", type=int, default=600)
     parser.add_argument(

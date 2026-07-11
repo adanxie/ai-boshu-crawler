@@ -644,7 +644,7 @@ def parse_args():
         default=True,
         help="Skip notes whose 平台=小红书 + 平台视频ID already exists in Feishu 视频.",
     )
-    parser.add_argument("--limit", type=int, default=20, help="Profile note count inspected by the skill.")
+    parser.add_argument("--limit", type=int, default=3, help="Profile note count inspected by the skill.")
     parser.add_argument("--profile-order", action="store_true", help="Use raw profile order instead of note-id timestamp sorting.")
     parser.add_argument("--skill-timeout", type=int, default=600)
     parser.add_argument(
