@@ -16,6 +16,10 @@
       "name": "Videos",
       "table_id": "YOUR_TABLE_ID"
     },
+    "content_works": {
+      "name": "Content Works",
+      "table_id": "YOUR_TABLE_ID"
+    },
     "video_metric_snapshots": {
       "name": "Video Metric Snapshots",
       "table_id": "YOUR_TABLE_ID"
@@ -32,5 +36,9 @@
       "name": "收藏",
       "table_id": "YOUR_TABLE_ID"
     }
+  },
+  "metric_checkpoints": {
+    "enabled_from": "2026-01-01 00:00:00",
+    "max_lag_hours": 6
   }
 }

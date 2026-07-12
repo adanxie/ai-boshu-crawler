@@ -13,6 +13,7 @@ import urllib.request
 from datetime import datetime, timedelta
 from pathlib import Path
 
+import cross_platform_model as cross_model
 import platform_schema as ps
 
 
@@ -971,7 +972,8 @@ def batch_create_metric_snapshots(config, items):
     if not items:
         return []
     table_id = config["tables"]["video_metric_snapshots"]["table_id"]
-    fields = [
+    available = field_names(config, table_id)
+    base_fields = [
         "关联视频",
         "快照时间",
         "播放量",
@@ -984,26 +986,48 @@ def batch_create_metric_snapshots(config, items):
         "粉丝数快照",
         "备注",
     ]
+    optional_fields = [
+        cross_model.CHECKPOINT_FIELD,
+        cross_model.SNAPSHOT_KEY_FIELD,
+        cross_model.TARGET_SNAPSHOT_TIME_FIELD,
+        cross_model.PUBLISH_AGE_HOURS_FIELD,
+        cross_model.CAPTURE_LAG_MINUTES_FIELD,
+        "平台",
+        cross_model.DATA_SOURCE_FIELD,
+        "视频标题",
+        cross_model.CONTENT_WORK_LINK_FIELD,
+    ]
+    fields = base_fields + [field for field in optional_fields if field in available]
     rows = []
     for item in items:
         metrics = item.get("metrics") or {}
         if not metrics:
             continue
-        rows.append(
-            [
-                [{"id": item["video_record_id"]}],
-                item.get("snapshot_time") or now_str(),
-                metrics.get("播放量"),
-                metrics.get("点赞量"),
-                metrics.get("投币数"),
-                metrics.get("收藏数"),
-                metrics.get("分享数"),
-                metrics.get("评论数"),
-                metrics.get("弹幕数"),
-                metrics.get("粉丝数快照"),
-                f"平台视频ID={item.get('bvid')}; {metrics.get('备注') or ''}; local={item.get('metrics_path')}",
-            ]
-        )
+        checkpoint = item.get("checkpoint") or cross_model.CHECKPOINT_INITIAL
+        values = {
+            "关联视频": [{"id": item["video_record_id"]}],
+            "快照时间": item.get("snapshot_time") or now_str(),
+            "播放量": metrics.get("播放量"),
+            "点赞量": metrics.get("点赞量"),
+            "投币数": metrics.get("投币数"),
+            "收藏数": metrics.get("收藏数"),
+            "分享数": metrics.get("分享数"),
+            "评论数": metrics.get("评论数"),
+            "弹幕数": metrics.get("弹幕数"),
+            "粉丝数快照": metrics.get("粉丝数快照"),
+            "备注": f"平台视频ID={item.get('bvid')}; {metrics.get('备注') or ''}; local={item.get('metrics_path')}",
+            cross_model.CHECKPOINT_FIELD: checkpoint,
+            cross_model.SNAPSHOT_KEY_FIELD: item.get("snapshot_key")
+            or cross_model.snapshot_unique_key(item["video_record_id"], checkpoint),
+            cross_model.TARGET_SNAPSHOT_TIME_FIELD: item.get("target_snapshot_time"),
+            cross_model.PUBLISH_AGE_HOURS_FIELD: item.get("publish_age_hours"),
+            cross_model.CAPTURE_LAG_MINUTES_FIELD: item.get("capture_lag_minutes"),
+            "平台": ps.PLATFORM_BILI,
+            cross_model.DATA_SOURCE_FIELD: item.get("data_source") or "bilibili-download-metadata",
+            "视频标题": item.get("video_title"),
+            cross_model.CONTENT_WORK_LINK_FIELD: item.get("content_work_links") or [],
+        }
+        rows.append([values.get(field) for field in fields])
     if not rows:
         return []
     created_ids = []
@@ -1078,6 +1102,12 @@ def create_task_log(
     target_scope="飞书博主表：持续跟踪博主，每个最新3条",
 ):
     table_id = config["tables"]["crawl_task_logs"]["table_id"]
+    if failure_count == 0:
+        status = "成功"
+    elif success_count == 0:
+        status = "失败"
+    else:
+        status = "部分失败"
     payload = {
         "fields": [
             "任务名称",
@@ -1097,7 +1127,7 @@ def create_task_log(
                 started_at,
                 ended_at,
                 task_type,
-                "成功" if failure_count == 0 else "部分失败",
+                status,
                 target_scope,
                 success_count,
                 failure_count,

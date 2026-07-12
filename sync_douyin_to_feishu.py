@@ -6,6 +6,7 @@ import tempfile
 from datetime import datetime
 from pathlib import Path
 
+import cross_platform_model as cross_model
 import download_bili_following_latest as bili
 import platform_schema as ps
 
@@ -266,6 +267,7 @@ def build_items(download_manifest, creator_config):
             "speech_raw_path": transcript.get("speech_raw_path"),
             "speech_clean_path": transcript.get("speech_clean_path"),
             "speech_chars": transcript.get("speech_chars"),
+            "metadata_only": bool(success.get("metadata_only") or metadata.get("metadata_only")),
         }
         items.append(item)
     return items
@@ -423,52 +425,39 @@ def update_creator(config, creator, item, creator_field_map, *, dry_run=False):
     return patch
 
 
-def create_video(config, item, creator, dedupe_status, dedupe_note, *, dry_run=False):
-    fields = [
-        "视频标题",
-        "平台",
-        "平台视频ID",
-        "视频链接",
-        "关联博主",
-        "发布时间",
-        "时长秒",
-        "视频文件路径",
-        "元数据文件路径",
-        "视频文案路径",
-        "封面文件路径",
-        "音频文件路径",
-        "原始文案路径",
-        "清洗文案路径",
-        "视频下载状态",
-        "音频状态",
-        "转写状态",
-        "最近采集时间",
-        "内容去重状态",
-        "内容去重说明",
-    ]
+def create_video(config, item, creator, video_field_map, dedupe_status, dedupe_note, *, dry_run=False):
     has_transcript = bool(item.get("speech_clean_path"))
-    row = [
-        item["title"],
-        "抖音",
-        item["aweme_id"],
-        item["video_url"],
-        [{"id": creator["_record_id"]}],
-        item.get("published_at"),
-        item.get("duration"),
-        item.get("video_path"),
-        item.get("metadata_path"),
-        item.get("description_path"),
-        item.get("cover_path"),
-        item.get("audio_path"),
-        item.get("speech_raw_path"),
-        item.get("speech_clean_path"),
-        "已下载",
-        "已下载" if item.get("audio_path") else "跳过",
-        "已转写" if has_transcript else "无需转写",
-        now_str(),
-        dedupe_status,
-        dedupe_note[:1000],
-    ]
+    metadata_only = bool(item.get("metadata_only"))
+    values = {
+        "视频标题": item["title"],
+        "平台": "抖音",
+        "平台视频ID": item["aweme_id"],
+        "视频链接": item["video_url"],
+        "关联博主": [{"id": creator["_record_id"]}],
+        "发布时间": item.get("published_at"),
+        "时长秒": item.get("duration"),
+        "视频文件路径": item.get("video_path"),
+        "元数据文件路径": item.get("metadata_path"),
+        "视频文案路径": item.get("description_path"),
+        "封面文件路径": item.get("cover_path"),
+        "音频文件路径": item.get("audio_path"),
+        "原始文案路径": item.get("speech_raw_path"),
+        "清洗文案路径": item.get("speech_clean_path"),
+        "视频下载状态": "跳过" if metadata_only else "已下载",
+        "音频状态": "跳过" if metadata_only or not item.get("audio_path") else "已下载",
+        "转写状态": "无需转写" if metadata_only or not has_transcript else "已转写",
+        "最近采集时间": now_str(),
+        "内容去重状态": dedupe_status,
+        "内容去重说明": dedupe_note[:1000],
+        cross_model.DOWNLOAD_STRATEGY_FIELD: (
+            cross_model.DOWNLOAD_STRATEGY_METRICS_ONLY
+            if metadata_only
+            else cross_model.DOWNLOAD_STRATEGY_DEFAULT
+        ),
+    }
+    values = {name: value for name, value in values.items() if name in video_field_map}
+    fields = list(values)
+    row = [values[field] for field in fields]
     if dry_run:
         return {"dry_run": True, "fields": fields, "row": row}
     data = run_lark_with_json(
@@ -501,6 +490,7 @@ def sync(args):
         "videos": ensure_fields(config, videos_table, VIDEO_FIELDS, dry_run=args.dry_run),
     }
     creator_field_map = bili.field_names(config, creators_table)
+    video_field_map = bili.field_names(config, videos_table)
     if args.dry_run:
         creator_field_map = dict(creator_field_map)
         for name, spec in CREATOR_FIELDS.items():
@@ -574,7 +564,15 @@ def sync(args):
                 continue
 
             dedupe_note = "抖音-only 博主，未找到相同 aweme_id 或同博主近似标题。"
-            record_id = create_video(config, item, creator, "确认独立", dedupe_note, dry_run=args.dry_run)
+            record_id = create_video(
+                config,
+                item,
+                creator,
+                video_field_map,
+                "确认独立",
+                dedupe_note,
+                dry_run=args.dry_run,
+            )
             result["created_videos"].append(
                 {
                     "creator": item["creator_name"],
@@ -582,6 +580,7 @@ def sync(args):
                     "aweme_id": item["aweme_id"],
                     "title": item["title"],
                     "video_url": item["video_url"],
+                    "metadata_only": item.get("metadata_only", False),
                 }
             )
             if not args.dry_run:

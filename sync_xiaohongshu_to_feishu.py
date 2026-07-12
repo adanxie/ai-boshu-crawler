@@ -5,6 +5,7 @@ import tempfile
 from datetime import datetime
 from pathlib import Path
 
+import cross_platform_model as cross_model
 import download_bili_following_latest as bili
 import platform_schema as ps
 
@@ -336,6 +337,7 @@ def build_items(download_manifest, *, include_dry_run_items=False):
             "note_dir": entry.get("note_dir") or str(snapshot_path.parent),
             "download_manifest_entry": entry,
             "dry_run_item": bool(entry.get("dry_run")),
+            "metadata_only": bool(entry.get("metadata_only")),
         }
         if not item["note_id"]:
             item["note_id"] = note_id_from_url(note_url)
@@ -491,6 +493,7 @@ def find_existing_video(videos, item, creator_record_id):
 
 
 def create_video(config, item, creator, video_field_map, dedupe_status, dedupe_note, *, dry_run=False):
+    metadata_only = bool(item.get("metadata_only"))
     values = {
         "视频标题": item["title"],
         "平台": platform_value(video_field_map, PLATFORM_LABEL),
@@ -505,12 +508,17 @@ def create_video(config, item, creator, video_field_map, dedupe_status, dedupe_n
         "封面文件路径": item.get("cover_path"),
         "音频状态": "跳过",
         "转写状态": "无需转写",
-        "视频下载状态": "已下载" if item.get("video_path") else "未下载",
+        "视频下载状态": "跳过" if metadata_only else "已下载" if item.get("video_path") else "未下载",
         "评论抓取状态": "未抓取",
         "已抓评论数": 0,
         "最近采集时间": now_str(),
         "内容去重状态": dedupe_status,
         "内容去重说明": dedupe_note[:1000],
+        cross_model.DOWNLOAD_STRATEGY_FIELD: (
+            cross_model.DOWNLOAD_STRATEGY_METRICS_ONLY
+            if metadata_only
+            else cross_model.DOWNLOAD_STRATEGY_DEFAULT
+        ),
     }
     values = {name: value for name, value in values.items() if name in video_field_map}
     fields = list(values.keys())
@@ -602,6 +610,7 @@ def sync(args):
                     "note_id": item["note_id"],
                     "title": item["title"],
                     "video_url": item["note_url"],
+                    "metadata_only": item.get("metadata_only", False),
                 }
             )
             if not args.dry_run:

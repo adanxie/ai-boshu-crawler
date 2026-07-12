@@ -10,6 +10,7 @@ import urllib.parse
 from datetime import datetime
 from pathlib import Path
 
+import cross_platform_model as cross_model
 import download_bili_following_latest as bili
 import platform_schema as ps
 
@@ -159,6 +160,7 @@ def load_feishu_creators(args):
         "主页链接",
         "是否持续跟踪",
         "平台",
+        cross_model.CREATOR_COLLECTION_STRATEGY_FIELD,
     ]
     rows = bili.list_records(config, table_id, [field for field in desired if field in available])
     used = set()
@@ -187,6 +189,9 @@ def load_feishu_creators(args):
                 "record_id": row["_record_id"],
                 "source": "feishu",
                 "platform": "xiaohongshu",
+                "collection_strategy": str(
+                    row.get(cross_model.CREATOR_COLLECTION_STRATEGY_FIELD) or ""
+                ).strip(),
             }
         )
     if args.max_creators is not None:
@@ -208,6 +213,7 @@ def load_direct_creators(args):
                 "record_id": None,
                 "source": "direct",
                 "platform": "xiaohongshu",
+                "collection_strategy": cross_model.CREATOR_STRATEGY_DEFAULT,
             }
         )
     return creators
@@ -435,6 +441,7 @@ def build_entry(creator, skill_result, index, *, dry_run, skipped_existing=False
         "browser_driver": summary.get("browser_driver"),
         "dry_run": dry_run,
         "skipped_existing": skipped_existing,
+        "metadata_only": creator.get("collection_strategy") == cross_model.CREATOR_STRATEGY_METRICS_ONLY,
     }
     if skill_result.get("stderr_tail"):
         entry["skill_stderr_tail"] = skill_result["stderr_tail"]
@@ -605,6 +612,13 @@ def process_creator(creator, existing_note_ids, args, *, max_videos=None):
                 results["would_download"].append(discovered_entry)
                 print(f"[dry-run] {creator['key']} {note_id} {discovered_entry.get('note_url')}")
                 continue
+            if creator.get("collection_strategy") == cross_model.CREATOR_STRATEGY_METRICS_ONLY:
+                discovered_entry["dry_run"] = False
+                discovered_entry["metadata_only"] = True
+                results["successes"].append(discovered_entry)
+                existing_note_ids.add(note_id)
+                print(f"[done:metadata] {creator['key']} {note_id} -> {discovered_entry.get('snapshot_file')}")
+                continue
             downloaded = run_home_video_skill(creator, creator_output_root, args, index=index, skip_download=False)
             success = build_entry(creator, downloaded, index, dry_run=False)
             if not success.get("video_path"):
@@ -722,9 +736,12 @@ def main():
                 manifest[key].extend(result[key])
 
     manifest["ended_at"] = now_str()
+    metadata_only_count = sum(1 for item in manifest["successes"] if item.get("metadata_only"))
     manifest["summary"] = {
         "creators": len(creators),
         "downloaded": len(manifest["successes"]),
+        "media_downloaded": len(manifest["successes"]) - metadata_only_count,
+        "metadata_only": metadata_only_count,
         "would_download": len(manifest["would_download"]),
         "skipped_existing": len(manifest["skipped_existing"]),
         "failed": len(manifest["failures"]),

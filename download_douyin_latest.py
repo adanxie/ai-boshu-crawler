@@ -14,6 +14,7 @@ from datetime import datetime
 from pathlib import Path
 from urllib.parse import urlparse
 
+import cross_platform_model as cross_model
 import platform_schema as ps
 
 
@@ -467,6 +468,11 @@ def load_creators(args):
                 "key": unique_key(key, used),
                 "name": name,
                 "url": url,
+                "collection_strategy": str(
+                    item.get("collection_strategy")
+                    or item.get(cross_model.CREATOR_COLLECTION_STRATEGY_FIELD)
+                    or ""
+                ).strip(),
             }
         )
     return creators
@@ -504,6 +510,7 @@ def load_feishu_creators(args):
         "主页链接",
         "是否持续跟踪",
         "平台",
+        cross_model.CREATOR_COLLECTION_STRATEGY_FIELD,
     ]
     rows = bili.list_records(config, table_id, [field for field in fields if field in available])
     used = set()
@@ -533,6 +540,9 @@ def load_feishu_creators(args):
                 "record_id": row["_record_id"],
                 "sec_uid": sec_uid or extract_sec_uid(url),
                 "source": "feishu",
+                "collection_strategy": str(
+                    row.get(cross_model.CREATOR_COLLECTION_STRATEGY_FIELD) or ""
+                ).strip(),
             }
         )
     if args.max_creators:
@@ -863,6 +873,7 @@ def fetch_video_metadata(video_url):
         js_code = """() => {
             const meta = (name) => document.querySelector(`meta[name="${name}"]`)?.content || '';
             const prop = (name) => document.querySelector(`meta[property="${name}"]`)?.content || '';
+            const metric = (key) => (document.querySelector(`[data-e2e="${key}"]`)?.innerText || '').trim();
             const text = document.body?.innerText || '';
             const video = document.querySelector('video');
             return {
@@ -871,7 +882,14 @@ def fetch_video_metadata(video_url):
                 description: prop('og:description') || meta('description') || '',
                 cover_url: prop('og:image') || meta('twitter:image') || '',
                 body_excerpt: text.slice(0, 2000),
-                video_current_src: video?.currentSrc || video?.src || ''
+                video_current_src: video?.currentSrc || video?.src || '',
+                blocked: /验证码|安全验证|访问频繁|登录后查看|Security Verification|Request too frequent/i.test(text),
+                metrics: {
+                    likes: metric('video-player-digg'),
+                    comments: metric('feed-comment-icon'),
+                    collects: metric('video-player-collect'),
+                    shares: metric('video-player-share')
+                }
             };
         }"""
         data = cdp_run([{"pageFunction": js_code}], tab=tab, timeout=60)
@@ -1293,6 +1311,52 @@ def process_selected_video(creator, selected, out_root, args):
     if page_meta.get("cover_url") and not selected.get("cover_url"):
         selected["cover_url"] = page_meta["cover_url"]
 
+    metadata_only = creator.get("collection_strategy") == cross_model.CREATOR_STRATEGY_METRICS_ONLY
+    if metadata_only:
+        description_text = build_description(selected, page_meta)
+        description_path = video_dir / "video-description.txt"
+        write_text(description_path, description_text)
+        metadata = {
+            "platform": "douyin",
+            "fetched_at": now_str(),
+            "creator": creator,
+            "aweme_id": aweme_id,
+            "video_url": selected["video_url"],
+            "selection_reason": selected.get("selection_reason"),
+            "selected_card": selected,
+            "page_metadata": page_meta,
+            "stream_info": None,
+            "duration_seconds": None,
+            "metadata_only": True,
+            "files": {
+                "video_path": None,
+                "description_path": str(description_path),
+                "cover_path": None,
+                "transcript": None,
+            },
+        }
+        metadata_path = video_dir / "metadata.json"
+        write_json(metadata_path, metadata)
+        manifest = {
+            "ok": True,
+            "started_at": started_at,
+            "ended_at": now_str(),
+            "creator": creator,
+            "aweme_id": aweme_id,
+            "video_url": selected["video_url"],
+            "video_dir": str(video_dir),
+            "video_path": None,
+            "metadata_path": str(metadata_path),
+            "description_path": str(description_path),
+            "cover_path": None,
+            "transcript": None,
+            "metadata_only": True,
+            "download_log_tail": "",
+        }
+        manifest_path = video_dir / "manifest.json"
+        write_json(manifest_path, manifest)
+        return manifest
+
     video_path, download_log, stream_info = download_video(selected["video_url"], video_dir, stream_info_override)
     if stream_info.get("page_metadata"):
         page_meta = {**stream_info["page_metadata"], **{k: v for k, v in page_meta.items() if v}}
@@ -1347,6 +1411,7 @@ def process_selected_video(creator, selected, out_root, args):
         "description_path": str(description_path),
         "cover_path": str(cover_path) if cover_path.exists() else None,
         "transcript": transcript,
+        "metadata_only": False,
         "download_log_tail": download_log[-3000:],
     }
     manifest_path = video_dir / "manifest.json"
@@ -1483,7 +1548,9 @@ def main():
                 success = process_selected_video(creator, item, out_root, args)
                 manifest["successes"].append(success)
                 existing_aweme_ids.add(item["aweme_id"])
-                print(f"[done] {creator['key']} {item['aweme_id']} -> {success['video_path']}")
+                destination = success.get("metadata_path") if success.get("metadata_only") else success.get("video_path")
+                mode = "metadata" if success.get("metadata_only") else "download"
+                print(f"[done:{mode}] {creator['key']} {item['aweme_id']} -> {destination}")
         except Exception as exc:
             failure = {
                 "creator": creator,
@@ -1494,9 +1561,12 @@ def main():
             print(f"[failed] {creator['key']}: {exc}")
 
     manifest["ended_at"] = now_str()
+    metadata_only_count = sum(1 for item in manifest["successes"] if item.get("metadata_only"))
     manifest["summary"] = {
         "creators": len(creators),
         "downloaded": len(manifest["successes"]),
+        "media_downloaded": len(manifest["successes"]) - metadata_only_count,
+        "metadata_only": metadata_only_count,
         "would_download": len(manifest["would_download"]),
         "skipped_existing": len(manifest["skipped_existing"]),
         "failed": len(manifest["failures"]),

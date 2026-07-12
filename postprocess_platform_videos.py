@@ -7,6 +7,7 @@ from pathlib import Path
 
 import download_bili_following_latest as base
 import postprocess_bili_videos as bili_post
+import cross_platform_model as cross_model
 
 
 ROOT = Path(__file__).resolve().parent
@@ -152,6 +153,7 @@ def load_video_rows(config):
         "摘要/选题备注",
         "内容摘要",
         "关键要点",
+        cross_model.DOWNLOAD_STRATEGY_FIELD,
     ]
     table_id = config["tables"]["videos"]["table_id"]
     available = base.field_names(config, table_id)
@@ -305,6 +307,13 @@ def process_video(config, row, args):
     record_id = row["_record_id"]
     platform = infer_platform(row)
     platform_id = row_platform_id(row)
+    if row.get(cross_model.DOWNLOAD_STRATEGY_FIELD) == cross_model.DOWNLOAD_STRATEGY_METRICS_ONLY:
+        return {
+            "status": "skipped_metrics_only",
+            "record_id": record_id,
+            "platform": platform,
+            "platform_video_id": platform_id,
+        }
     if already_processed(row, args):
         return {"status": "skipped_existing_transcript", "record_id": record_id, "platform": platform, "platform_video_id": platform_id}
 

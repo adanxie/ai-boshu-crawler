@@ -15,6 +15,10 @@ Local ingestion scripts for tracking AI creators on Bilibili, Douyin, and Xiaoho
 - `sync_xiaohongshu_to_feishu.py`: sync Xiaohongshu local artifacts into Feishu video records.
 - `sync_xiaohongshu_comments_to_feishu.py`: fetch Xiaohongshu video-note comments into local files, with bounded optional Feishu comment-table writes.
 - `publish_transcript_docs_to_feishu.py`: create Feishu docs from local transcripts and write document URLs back to Base.
+- `migrate_cross_platform_metrics.py`: idempotently add the 内容作品 table and checkpoint fields.
+- `sync_content_works.py`: conservatively group platform publications, revisit generated singleton works, and repair snapshot links.
+- `refresh_video_metric_snapshots.py`: append independent T+3/T+7 or on-demand metric snapshots without downloading media.
+- `query_content_metrics.py`: show one content work's three-platform checkpoint data and explicit gaps.
 - `.agents/skills/`: project-local Codex skills for repeated crawl/comment workflows.
 
 ## Feishu Base Field Model
@@ -23,6 +27,10 @@ Local ingestion scripts for tracking AI creators on Bilibili, Douyin, and Xiaoho
 - Creator account IDs use `平台用户ID`: Bilibili MID, Douyin SecUID, and Xiaohongshu user ID all live there.
 - Video/note IDs use `平台视频ID`: Bilibili BVID, Douyin aweme_id, and Xiaohongshu note_id all live there.
 - `视频` and `视频评论` use `平台 + 平台视频ID` as the platform-neutral identity. Bilibili BVID values are stored in `平台视频ID`; there is no separate Feishu `BVID` field.
+- `内容作品` is the cross-platform aggregate. The existing `视频` table remains one row per platform publication, and `视频数据快照` remains one row per publication/checkpoint.
+- `跨平台主体标识` explicitly connects separate creator-account rows that belong to the same person. Similar nicknames alone are not treated as identity proof.
+- Automatic grouping requires the same creator record or the same non-empty `跨平台主体标识`; title similarity alone can only produce a manual-review candidate.
+- Blank `视频采集策略` values preserve the existing downloader behavior. Set Douyin or Xiaohongshu creator rows to `仅采集数据` only when media should be retained from another platform.
 - Legacy creator fields such as `B站MID`, `抖音SecUID`, `小红书用户ID`, `抖音主页链接`, `小红书主页链接`, `抖音持续跟踪`, and `小红书持续跟踪` have been removed from the Feishu schema after migration to unified fields.
 
 ## Local Setup
@@ -88,6 +96,24 @@ Run Douyin latest-video download:
 
 ```powershell
 python .\download_douyin_latest.py --videos-per-creator 1
+```
+
+Migrate and run delayed metric checkpoints:
+
+```powershell
+python .\migrate_cross_platform_metrics.py --dry-run
+python .\migrate_cross_platform_metrics.py
+python .\sync_content_works.py --recent-days 14 --dry-run
+python .\sync_content_works.py --recent-days 14
+python .\refresh_video_metric_snapshots.py --dry-run
+python .\refresh_video_metric_snapshots.py
+```
+
+Refresh or query one content work on demand:
+
+```powershell
+python .\refresh_video_metric_snapshots.py --live --work-record-id <content_work_record_id>
+python .\query_content_metrics.py --work-record-id <content_work_record_id>
 ```
 
 Preview transcript doc publishing without writing Feishu:
