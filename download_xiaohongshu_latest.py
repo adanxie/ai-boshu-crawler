@@ -255,77 +255,58 @@ def load_existing_feishu_note_ids(args):
     return note_ids
 
 
-def parse_json_from_output(stdout, *, require_note_id=True):
-    text = str(stdout or "").strip()
-    decoder = json.JSONDecoder()
-    for index in range(len(text) - 1, -1, -1):
-        if text[index] != "{":
-            continue
-        try:
-            parsed, end = decoder.raw_decode(text[index:])
-        except json.JSONDecodeError:
-            continue
-        if isinstance(parsed, dict) and (
-            (require_note_id and parsed.get("note_id"))
-            or (not require_note_id and (parsed.get("manifest") or parsed.get("note_id")))
-        ):
-            return parsed
-    raise RuntimeError(f"Unable to parse Xiaohongshu skill JSON summary from output: {redact_secrets(text[-1000:])}")
-
-
-def summary_from_home_video_manifest(manifest_path, *, skip_download):
-    payload = load_json_file(manifest_path)
-    bucket = payload.get("would_download") if skip_download else payload.get("successes")
-    if not bucket:
-        bucket = payload.get("successes") or payload.get("would_download") or []
-    if not bucket:
-        raise RuntimeError(f"xhs-video-home produced no selected note. Manifest: {manifest_path}")
-    item = bucket[0]
-    note_dir = Path(item.get("note_dir") or "")
-    snapshot_file = item.get("snapshot_file") or (str(note_dir / "note-snapshot.json") if note_dir else "")
-    if not snapshot_file:
-        raise RuntimeError(f"xhs-video-home selected note has no snapshot_file. Manifest: {manifest_path}")
-    return {
-        "note_id": item.get("note_id"),
-        "title": item.get("title") or "",
-        "note_dir": str(note_dir),
-        "snapshot_file": str(snapshot_file),
-        "manifest": str(manifest_path),
-        "selection_strategy": item.get("selection_strategy") or payload.get("selection_strategy"),
-        "selected_profile_rank": item.get("selected_profile_rank") or item.get("profile_rank"),
-        "browser_driver": (payload.get("skill") or {}).get("browser_driver"),
-    }
-
-
-def run_home_video_skill(creator, output_root, args, *, index, skip_download):
+def run_home_video_batch(creators, existing_note_ids, output_root, args):
     if not HOME_VIDEO_SKILL_SCRIPT.exists():
         raise RuntimeError(f"Xiaohongshu home-video skill script not found: {HOME_VIDEO_SKILL_SCRIPT}")
-    run_manifest = output_root / f".xhs-video-home-{ts_slug()}-index{index}{'-dry' if skip_download else ''}.json"
+    stamp = ts_slug()
+    request_path = MANIFEST_ROOT / f"{stamp}-xiaohongshu-discovery-request.json"
+    discovery_path = MANIFEST_ROOT / f"{stamp}-xiaohongshu-url-discovery.json"
+    skill_manifest_path = MANIFEST_ROOT / f"{stamp}-xhs-video-home-batch.json"
+    batch_creators = []
+    for creator in creators:
+        item = dict(creator)
+        item["metadata_only"] = (
+            item.get("collection_strategy") == cross_model.CREATOR_STRATEGY_METRICS_ONLY
+        )
+        batch_creators.append(item)
+    write_json(
+        request_path,
+        {
+            "platform": "xiaohongshu",
+            "created_at": now_str(),
+            "creators": batch_creators,
+            "existing_note_ids": sorted(existing_note_ids),
+            "videos_per_creator": args.videos_per_creator,
+            "max_total_videos": args.max_total_videos,
+        },
+    )
     cmd = [
         sys.executable,
         str(HOME_VIDEO_SKILL_SCRIPT),
-        creator["url"],
-        "--output",
+        "--batch-input",
+        str(request_path),
+        "--discovery-manifest-output",
+        str(discovery_path),
+        "--output-root",
         str(output_root),
-        "--count",
-        "1",
-        "--index",
-        str(index),
         "--profile-limit",
         str(args.limit),
         "--manifest-output",
-        str(run_manifest),
-        "--creator-name",
-        str(creator.get("name") or ""),
+        str(skill_manifest_path),
+        "--profile-dwell-min-ms",
+        str(args.profile_dwell_min_ms),
+        "--profile-dwell-max-ms",
+        str(args.profile_dwell_max_ms),
+        "--creator-cooldown-min-ms",
+        str(args.creator_cooldown_min_ms),
+        "--creator-cooldown-max-ms",
+        str(args.creator_cooldown_max_ms),
     ]
     if args.profile_order:
         cmd.append("--profile-order")
-    if skip_download:
+    if args.dry_run:
         cmd.append("--skip-download")
-    print(
-        "[xhs-skill] "
-        + " ".join(redact_secrets(part) if i != 0 else part for i, part in enumerate(cmd))
-    )
+    print("[xhs-skill-batch] " + " ".join(redact_secrets(part) for part in cmd))
     result = subprocess.run(
         normalize_command(cmd),
         cwd=ROOT,
@@ -335,34 +316,28 @@ def run_home_video_skill(creator, output_root, args, *, index, skip_download):
         errors="replace",
         stdout=subprocess.PIPE,
         stderr=subprocess.PIPE,
-        timeout=args.skill_timeout,
+        timeout=args.skill_timeout * max(1, len(creators)),
     )
     stdout = redact_secrets(result.stdout)
     stderr = redact_secrets(result.stderr)
-    if result.returncode != 0:
+    if result.returncode not in {0, 1} or not skill_manifest_path.exists():
         raise RuntimeError(
-            "Xiaohongshu home-video skill failed\n"
+            "Xiaohongshu home-video batch skill failed\n"
             f"exit: {result.returncode}\n"
             f"stdout:\n{stdout[-3000:]}\n"
             f"stderr:\n{stderr[-3000:]}"
         )
-    parsed = parse_json_from_output(result.stdout, require_note_id=False)
-    manifest_path = Path(parsed.get("manifest") or run_manifest)
-    summary = summary_from_home_video_manifest(manifest_path, skip_download=skip_download)
-    print(json.dumps(summary, ensure_ascii=False, indent=2))
-    warning_lines = [
-        line
-        for line in stderr.splitlines()
-        if line.strip() and not re.search(r"^\[\d+/\d+\]|Download complete|UNDICI-EHPA|Use `node", line)
-    ]
+    payload = load_json_file(skill_manifest_path)
+    print(json.dumps(payload.get("summary") or {}, ensure_ascii=False, indent=2))
+    warning_lines = [line for line in stderr.splitlines() if line.strip()]
     if warning_lines:
         print("\n".join(warning_lines[-20:]), file=sys.stderr)
     return {
-        "summary": summary,
-        "stdout_tail": stdout[-3000:],
-        "stderr_tail": stderr[-3000:],
-        "args": [redact_secrets(part) for part in cmd],
-        "skill_manifest": str(manifest_path),
+        "payload": payload,
+        "request_manifest": str(request_path),
+        "discovery_manifest": str(discovery_path),
+        "skill_manifest": str(skill_manifest_path),
+        "returncode": result.returncode,
     }
 
 
@@ -584,60 +559,6 @@ def process_external_browser_manifest(path, creators, existing_note_ids, args, *
     return results
 
 
-def process_creator(creator, existing_note_ids, args, *, max_videos=None):
-    creator_output_root = Path(args.out_root)
-    if not creator_output_root.is_absolute():
-        creator_output_root = ROOT / creator_output_root
-    creator_output_root = creator_output_root / creator["key"]
-    creator_output_root.mkdir(parents=True, exist_ok=True)
-    results = {
-        "successes": [],
-        "would_download": [],
-        "skipped_existing": [],
-        "failures": [],
-    }
-    limit = args.videos_per_creator if max_videos is None else min(args.videos_per_creator, max(0, max_videos))
-    for index in range(1, limit + 1):
-        try:
-            discovery = run_home_video_skill(creator, creator_output_root, args, index=index, skip_download=True)
-            discovered_entry = build_entry(creator, discovery, index, dry_run=True)
-            note_id = discovered_entry["note_id"]
-            if args.skip_existing_feishu and note_id in existing_note_ids:
-                discovered_entry["reason"] = "already_in_feishu"
-                discovered_entry["skipped_existing"] = True
-                results["skipped_existing"].append(discovered_entry)
-                print(f"[skip] {creator['key']} {note_id} already in Feishu")
-                continue
-            if args.dry_run:
-                results["would_download"].append(discovered_entry)
-                print(f"[dry-run] {creator['key']} {note_id} {discovered_entry.get('note_url')}")
-                continue
-            if creator.get("collection_strategy") == cross_model.CREATOR_STRATEGY_METRICS_ONLY:
-                discovered_entry["dry_run"] = False
-                discovered_entry["metadata_only"] = True
-                results["successes"].append(discovered_entry)
-                existing_note_ids.add(note_id)
-                print(f"[done:metadata] {creator['key']} {note_id} -> {discovered_entry.get('snapshot_file')}")
-                continue
-            downloaded = run_home_video_skill(creator, creator_output_root, args, index=index, skip_download=False)
-            success = build_entry(creator, downloaded, index, dry_run=False)
-            if not success.get("video_path"):
-                raise RuntimeError(f"download completed but no local video file was listed for note {note_id}")
-            results["successes"].append(success)
-            existing_note_ids.add(success["note_id"])
-            print(f"[done] {creator['key']} {success['note_id']} -> {success['video_path']}")
-        except Exception as exc:
-            failure = {
-                "creator": creator,
-                "index": index,
-                "error": redact_secrets(str(exc))[-3000:],
-                "time": now_str(),
-            }
-            results["failures"].append(failure)
-            print(f"[failed] {creator['key']} index={index}: {failure['error']}")
-    return results
-
-
 def parse_args():
     parser = argparse.ArgumentParser(description="Download latest Xiaohongshu video notes for tracked creators.")
     parser.add_argument(
@@ -661,6 +582,10 @@ def parse_args():
     parser.add_argument("--limit", type=int, default=3, help="Profile note count inspected by the skill.")
     parser.add_argument("--profile-order", action="store_true", help="Use raw profile order instead of note-id timestamp sorting.")
     parser.add_argument("--skill-timeout", type=int, default=600)
+    parser.add_argument("--profile-dwell-min-ms", type=int, default=3000)
+    parser.add_argument("--profile-dwell-max-ms", type=int, default=7000)
+    parser.add_argument("--creator-cooldown-min-ms", type=int, default=15000)
+    parser.add_argument("--creator-cooldown-max-ms", type=int, default=30000)
     parser.add_argument(
         "--external-browser-manifest",
         help="Legacy/debug JSON produced by the old Chrome plugin Xiaohongshu video helper. The default daily path uses the active merged home-video skill.",
@@ -677,6 +602,8 @@ def main():
     args = parse_args()
     if args.videos_per_creator < 1:
         raise RuntimeError("--videos-per-creator must be >= 1")
+    if args.videos_per_creator != 1 and not args.external_browser_manifest:
+        raise RuntimeError("The active two-phase Xiaohongshu path currently requires --videos-per-creator 1")
     MANIFEST_ROOT.mkdir(parents=True, exist_ok=True)
     out_root = Path(args.out_root)
     if not out_root.is_absolute():
@@ -708,8 +635,8 @@ def main():
         "skill": {
             "name": "xhs-video-home",
             "script": str(HOME_VIDEO_SKILL_SCRIPT),
-            "mode": "external-browser-manifest" if args.external_browser_manifest else ("skip-download" if args.dry_run else "download"),
-            "browser_driver": "external-browser-manifest" if args.external_browser_manifest else "target-scoped-raw-cdp",
+            "mode": "external-browser-manifest" if args.external_browser_manifest else "batch-discover-then-download",
+            "browser_driver": "external-browser-manifest" if args.external_browser_manifest else "single-visible-target-raw-cdp",
         },
         "external_browser_manifest": str(Path(args.external_browser_manifest).resolve()) if args.external_browser_manifest else None,
         "creators": creators,
@@ -717,34 +644,41 @@ def main():
         "would_download": [],
         "skipped_existing": [],
         "failures": [],
+        "not_attempted_after_stop": [],
+        "pending_downloads_count": 0,
     }
 
     if args.external_browser_manifest:
         result = process_external_browser_manifest(args.external_browser_manifest, creators, existing_note_ids, args, max_videos=args.max_total_videos)
         for key in ["successes", "would_download", "skipped_existing", "failures"]:
             manifest[key].extend(result[key])
+        manifest["pending_downloads_count"] = len(manifest["successes"]) + len(manifest["would_download"])
     else:
-        for creator in creators:
-            if args.max_total_videos is None:
-                remaining = None
-            else:
-                remaining = args.max_total_videos - len(manifest["successes"]) - len(manifest["would_download"])
-                if remaining <= 0:
-                    break
-            result = process_creator(creator, existing_note_ids, args, max_videos=remaining)
-            for key in ["successes", "would_download", "skipped_existing", "failures"]:
-                manifest[key].extend(result[key])
+        batch_result = run_home_video_batch(creators, existing_note_ids, out_root, args)
+        payload = batch_result["payload"]
+        for key in ["successes", "would_download", "skipped_existing", "failures", "not_attempted_after_stop"]:
+            manifest[key].extend(payload.get(key) or [])
+        manifest["discovery_request_manifest"] = batch_result["request_manifest"]
+        manifest["discovery_manifest"] = batch_result["discovery_manifest"]
+        manifest["skill_manifest"] = batch_result["skill_manifest"]
+        manifest["discovery_status"] = payload.get("discovery_status")
+        manifest["pending_downloads_count"] = int((payload.get("summary") or {}).get("pending_downloads") or 0)
 
     manifest["ended_at"] = now_str()
     metadata_only_count = sum(1 for item in manifest["successes"] if item.get("metadata_only"))
     manifest["summary"] = {
         "creators": len(creators),
+        "pending_downloads": manifest["pending_downloads_count"],
         "downloaded": len(manifest["successes"]),
         "media_downloaded": len(manifest["successes"]) - metadata_only_count,
         "metadata_only": metadata_only_count,
         "would_download": len(manifest["would_download"]),
         "skipped_existing": len(manifest["skipped_existing"]),
         "failed": len(manifest["failures"]),
+        "failed_extraction": sum(1 for item in manifest["failures"] if item.get("kind") != "download_error"),
+        "failed_download": sum(1 for item in manifest["failures"] if item.get("kind") == "download_error"),
+        "not_attempted_after_stop": len(manifest["not_attempted_after_stop"]),
+        "discovery_status": manifest.get("discovery_status"),
         "dry_run": args.dry_run,
     }
     manifest_path = Path(args.manifest_output) if args.manifest_output else MANIFEST_ROOT / f"{ts_slug()}-xiaohongshu-latest-download.json"

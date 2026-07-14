@@ -128,12 +128,57 @@ class _CdpConnection:
 class _CdpMouse:
     def __init__(self, page: "CdpPage"):
         self._page = page
+        self._position: tuple[float, float] | None = None
 
     def click(self, x: float, y: float) -> None:
         common = {"x": float(x), "y": float(y), "button": "left", "clickCount": 1}
         self._page._send("Input.dispatchMouseEvent", {**common, "type": "mouseMoved"})
         self._page._send("Input.dispatchMouseEvent", {**common, "type": "mousePressed"})
         self._page._send("Input.dispatchMouseEvent", {**common, "type": "mouseReleased"})
+        self._position = (float(x), float(y))
+
+    def human_click(
+        self,
+        x: float,
+        y: float,
+        *,
+        start_x: float,
+        start_y: float,
+        control_x: float,
+        control_y: float,
+        duration_ms: int,
+        steps: int,
+        hover_ms: int,
+        press_ms: int,
+    ) -> None:
+        if duration_ms < 0 or hover_ms < 0 or press_ms < 0:
+            raise ValueError("Human mouse timing values must be >= 0")
+        if steps < 2:
+            raise ValueError("Human mouse movement requires at least 2 steps")
+
+        origin_x, origin_y = self._position or (float(start_x), float(start_y))
+        target_x, target_y = float(x), float(y)
+        interval_ms = duration_ms / steps
+        for index in range(steps + 1):
+            progress = index / steps
+            inverse = 1.0 - progress
+            point_x = inverse * inverse * origin_x + 2 * inverse * progress * control_x + progress * progress * target_x
+            point_y = inverse * inverse * origin_y + 2 * inverse * progress * control_y + progress * progress * target_y
+            self._page._send(
+                "Input.dispatchMouseEvent",
+                {"type": "mouseMoved", "x": point_x, "y": point_y, "button": "none"},
+            )
+            if index < steps and interval_ms:
+                self._page.wait_for_timeout(round(interval_ms))
+
+        if hover_ms:
+            self._page.wait_for_timeout(hover_ms)
+        common = {"x": target_x, "y": target_y, "button": "left", "clickCount": 1}
+        self._page._send("Input.dispatchMouseEvent", {**common, "type": "mousePressed"})
+        if press_ms:
+            self._page.wait_for_timeout(press_ms)
+        self._page._send("Input.dispatchMouseEvent", {**common, "type": "mouseReleased"})
+        self._position = (target_x, target_y)
 
 
 class CdpPage:
@@ -148,13 +193,13 @@ class CdpPage:
         self.mouse = _CdpMouse(self)
 
     @classmethod
-    def open(cls, cdp_url: str | None = None) -> "CdpPage":
+    def open(cls, cdp_url: str | None = None, *, background: bool = True) -> "CdpPage":
         connection = _CdpConnection(resolve_cdp_url(cdp_url))
         target_id = ""
         try:
             target = connection.send(
                 "Target.createTarget",
-                {"url": "about:blank", "background": True},
+                {"url": "about:blank", "background": background},
             )
             target_id = str(target.get("targetId") or "")
             if not target_id:
@@ -206,6 +251,33 @@ class CdpPage:
 
     def set_default_timeout(self, timeout_ms: int) -> None:
         self._default_timeout_ms = timeout_ms
+
+    @property
+    def target_id(self) -> str:
+        return self._target_id
+
+    def activate(self) -> None:
+        self._connection.send(
+            "Target.activateTarget",
+            {"targetId": self._target_id},
+            timeout_ms=self._default_timeout_ms,
+        )
+
+    def target_infos(self) -> list[dict[str, Any]]:
+        result = self._connection.send(
+            "Target.getTargets",
+            timeout_ms=self._default_timeout_ms,
+        )
+        return [item for item in result.get("targetInfos") or [] if isinstance(item, dict)]
+
+    def close_target(self, target_id: str) -> None:
+        if not target_id or target_id == self._target_id:
+            return
+        self._connection.send(
+            "Target.closeTarget",
+            {"targetId": target_id},
+            timeout_ms=3000,
+        )
 
     def wait_for_timeout(self, timeout_ms: int) -> None:
         time.sleep(timeout_ms / 1000)

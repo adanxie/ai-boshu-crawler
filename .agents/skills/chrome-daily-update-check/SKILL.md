@@ -18,11 +18,11 @@ This is the top-level daily orchestration skill. It does not replace the platfor
 ## Hard Rules
 
 - Use the Codex Chrome plugin for active browser producer steps. Do not use `web-access` CDP proxy or manual CDP prechecks for those producer steps.
-- For Xiaohongshu video downloads, use `download_xiaohongshu_latest.py` with the active merged `xiaohongshu-home-video-download` skill by default. Do not use the old `collectXiaohongshuChromeVideoManifest` / `--external-browser-manifest` path unless explicitly debugging the legacy Chrome-helper flow.
+- For Xiaohongshu video downloads, use `download_xiaohongshu_latest.py` with the active `xhs-video-home` skill by default. Do not use either deprecated skill under `.agents/skills/废弃/`, and do not use `collectXiaohongshuChromeVideoManifest` / `--external-browser-manifest` unless explicitly debugging the legacy Chrome-helper flow.
 - Keep Bilibili, Douyin, and Xiaohongshu portions isolated: separate manifests, output roots, command runs, and report sections.
 - Keep Feishu writes under the configured user profile; the project scripts use `--as user`.
-- Do not print, export, persist, or report cookies, raw `xsec_token`, signed note URLs, signed media URLs, request headers, or other session secrets.
-- Treat Chrome producer manifests as local short-lived download inputs. Report manifest paths and counts, not signed URL internals.
+- Do not print, export, persist, or report cookies or request headers. The Xiaohongshu URL discovery manifest intentionally persists complete signed note URLs, including `xsec_token`, as its local single source of truth; reports should still show paths and counts rather than URL internals.
+- Do not run the generic `check-deps.mjs` preflight before Xiaohongshu. Its one visible discovery tab is the only CDP session initialization for that platform.
 - Do not run full Douyin or Xiaohongshu comment crawling in the daily flow unless the user explicitly requests it.
 - Xiaohongshu comments are not part of the default daily path. The old `xiaohongshu-video-comments-download` skill is under `.agents/skills/废弃/`; do not call it from daily automation unless the user explicitly asks and the comment skill has first been restored or replaced.
 - If Bilibili comment sync fails, report it as non-blocking and keep earlier Bilibili outputs.
@@ -34,7 +34,7 @@ Use the existing project-local helpers:
 - Bilibili latest videos: `.agents/skills/bili-daily-update-check/scripts/bilibili_chrome_latest_helper.mjs`
 - Bilibili comments: `.agents/skills/bilibili-comments/scripts/bilibili_chrome_comments_helper.mjs`
 - Douyin latest videos: `.agents/skills/douyin-chrome-browser-manifest/scripts/douyin_chrome_manifest_helpers.mjs`
-- Xiaohongshu latest video notes: `download_xiaohongshu_latest.py` -> `.agents/skills/xiaohongshu-home-video-download/scripts/download-home-video.mjs` -> `download_home_videos.py`, which combines `xhs-video-links` and `xhs-video-resource-download`.
+- Xiaohongshu latest video notes: `download_xiaohongshu_latest.py` -> `.agents/skills/xhs-video-home/scripts/download_home_videos.py` batch mode. It first writes all successfully discovered signed URLs, then downloads that queue without reopening creator profiles.
 
 ## Execution Shape
 

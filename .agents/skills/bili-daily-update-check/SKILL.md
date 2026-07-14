@@ -23,7 +23,7 @@ For cross-platform daily runs, the current short-term stability policy is to run
 node .\.agents\skills\web-access\scripts\check-deps.mjs
 ```
 
-`download_all_platform_latest.py` does this by default through `bili_browser_preflight`, `douyin_browser_preflight`, and `xiaohongshu_browser_preflight` steps. Use `--no-browser-preflight` or `--skip-browser-preflight` only for deliberate debugging.
+`download_all_platform_latest.py` does this by default through the `bili_browser_preflight` and `douyin_browser_preflight` steps. Xiaohongshu intentionally skips the generic preflight and opens one dedicated discovery tab directly. Use `--no-browser-preflight` or `--skip-browser-preflight` only when deliberately disabling the Bilibili/Douyin checks.
 
 Experimental Chrome-plugin listing path:
 

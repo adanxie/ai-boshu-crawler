@@ -111,7 +111,7 @@ Publish transcript docs for new rows with transcripts. Use curation JSON when pr
 python .\download_xiaohongshu_latest.py --from-feishu --videos-per-creator 1 --limit 3 --skill-timeout 600
 ```
 
-This is the default Xiaohongshu route. It calls the active merged `xiaohongshu-home-video-download` skill, whose wrapper combines `xhs-video-links` profile-note extraction and `xhs-video-resource-download` resource packaging. Do not use the old `collectXiaohongshuChromeVideoManifest` / `--external-browser-manifest` helper unless explicitly debugging that legacy path.
+This is the default Xiaohongshu route. It calls the active `.agents/skills/xhs-video-home/scripts/download_home_videos.py` batch mode. Do not run `check-deps.mjs` before this section: the skill opens one visible discovery tab, visits each creator homepage at most once with paced interactions, writes complete signed URLs to `*-xiaohongshu-url-discovery.json`, and only then downloads the collected queue. Ordinary extraction failures continue; security verification or frequency-control signals stop remaining discovery while preserving already queued downloads. Do not use either deprecated skill or `--external-browser-manifest` unless explicitly debugging the legacy path.
 
 If downloaded successes exist:
 

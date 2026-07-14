@@ -130,7 +130,7 @@ def build_browser_preflight_command():
 
 
 def run_browser_preflight(result, args, platform):
-    if not args.browser_preflight:
+    if not args.browser_preflight or platform == "xiaohongshu":
         return True
     step_name = f"{platform}_browser_preflight"
     step = run_step(step_name, build_browser_preflight_command(), timeout=args.browser_preflight_timeout)
@@ -381,7 +381,10 @@ def parse_args():
         "--browser-preflight",
         action=argparse.BooleanOptionalAction,
         default=True,
-        help="Before each enabled platform section, run project-local web-access check-deps.mjs to refresh the shared Chrome CDP proxy.",
+        help=(
+            "Before the Bilibili and Douyin sections, run project-local web-access check-deps.mjs. "
+            "Xiaohongshu intentionally skips this preflight and opens its single discovery tab directly."
+        ),
     )
     parser.add_argument("--skip-browser-preflight", dest="browser_preflight", action="store_false", help=argparse.SUPPRESS)
     parser.add_argument("--browser-preflight-timeout", type=int, default=120)
@@ -462,6 +465,11 @@ def main():
         "manifests": {},
         "summaries": {},
         "failures": [],
+        "browser_preflight": {
+            "bili": bool(args.browser_preflight),
+            "douyin": bool(args.browser_preflight),
+            "xiaohongshu": False,
+        },
     }
 
     if platform_enabled(args, "bili"):
