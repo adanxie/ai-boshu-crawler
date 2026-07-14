@@ -229,6 +229,12 @@ def find_media_parts(row):
     candidates = []
     candidates.extend(metadata_media_paths(row, base_dir))
     video_path = resolve_path(row.get("视频文件路径"))
+    canonical_video_exists = bool(
+        video_path
+        and video_path.exists()
+        and video_path.is_file()
+        and video_path.stat().st_size > 0
+    )
     if video_path:
         candidates.append(video_path)
     if base_dir.exists():
@@ -245,6 +251,8 @@ def find_media_parts(row):
     seen = set()
     for path in candidates:
         if not path or path.suffix.lower() not in VIDEO_EXTS or not path.exists() or path.stat().st_size <= 0:
+            continue
+        if canonical_video_exists and "source_download" in {part.lower() for part in path.parts}:
             continue
         resolved = str(path.resolve()).lower()
         if resolved in seen:
