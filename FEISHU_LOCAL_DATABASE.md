@@ -1,0 +1,141 @@
+# 飞书 Base 本地 SQLite 数据库说明
+
+## 用途与位置
+
+本数据库是飞书 Base 中 `博主`、`收藏`、`视频评论`、`视频数据快照` 四张表的本地增量存档：
+
+- 数据库：`downloads/feishu-base/feishu-base.sqlite3`
+- 同步程序：`sync_feishu_base_to_local.py`
+- 运行记录：`downloads/manifests/*-feishu-local-sync.json`
+- 时间文本统一为本机时区的 `YYYY-MM-DD HH:MM:SS`
+
+新的 AI/分析任务应优先查询下文的 `*_readable` 视图。原始表是无损存档层，只在视图没有需要的字段时查询 `fields_json`。
+
+## 层次和写入边界
+
+| 层次 | 对象 | 用途 | 是否允许业务任务写入 |
+| --- | --- | --- | --- |
+| 原始镜像表 | `creators`, `favorites`, `video_comments`, `video_metric_snapshots` | 保留飞书完整字段 JSON 和同步元数据 | 否，只由同步程序更新 |
+| AI 可读视图 | `creators_readable`, `favorites_readable`, `video_comments_readable`, `video_metric_snapshots_readable` | 把常用中文字段展平为稳定英文列 | 否，SQLite 视图为只读派生层 |
+| 同步状态 | `sync_state` | 保存每张表的飞书最后修改时间游标 | 否 |
+| 同步历史 | `sync_runs` | 保存成功运行摘要和 manifest 路径 | 否 |
+
+`*_readable` 视图每次执行同步程序时都会按代码中的最新定义重建，无需单独迁移。请不要在数据库里手工改视图；需要新列时修改 `sync_feishu_base_to_local.py` 并增加测试。
+
+## 原始表公共列
+
+| 列 | 含义 |
+| --- | --- |
+| `record_id` | 飞书 Base 记录 ID，本地主键 |
+| `fields_json` | 该记录的完整飞书字段 JSON |
+| `payload_hash` | `fields_json` 的 SHA-256，用于幂等更新判定 |
+| `modified_at` | 飞书系统字段 `最后修改时间` |
+| `first_seen_at` | 该记录首次进入本地库的时间 |
+| `last_synced_at` | 该记录最近被同步程序读取并 upsert 的时间 |
+
+## 可读视图
+
+所有视图都保留 `record_id`、`feishu_modified_at`、`first_seen_at`、`last_synced_at` 和 `fields_json`。飞书多选字段同时提供便捷单值列（例如 `platform`）和完整 JSON 列（例如 `platforms_json`）；关联字段同时提供首个关联 ID 和完整关联 JSON。
+
+### `creators_readable`
+
+主要列：`creator_name`、`platform`、`platform_user_id`、`homepage_url`、`is_tracking`、`follower_count`、`follower_count_display`、`xhs_likes_and_favorites_count`、`video_collection_strategy`、`cross_platform_identity`、`category_tags_json`、`sources_json`、`notes`、`last_collected_at`、`related_videos_json`、`related_video_count`。
+
+### `favorites_readable`
+
+主要列：`favorite_name`、`platform`、`content_type`、`favorite_url`、`is_enabled`、`extraction_batch_size`、`extraction_status`、`extracted_count`、`new_pending_download_count`、`last_extracted_at`、`extraction_manifest_path`、`error_message`、`notes`、`related_videos_json`、`related_video_count`。
+
+### `video_comments_readable`
+
+主要列：`comment_id`、`platform`、`platform_video_id`、`video_record_id`、`comment_text`、`user_id`、`user_name`、`user_gender`、`user_signature`、`avatar_url`、`comment_level`、`root_comment_id`、`parent_comment_id`、`commented_at`、`like_count`、`reply_count`、`is_high_value`、`comment_tags_json`、`insight_notes`、`collected_at`。
+
+### `video_metric_snapshots_readable`
+
+主要列：`snapshot_key`、`video_record_id`、`content_work_record_id`、`platform`、`video_title`、`checkpoint`、`snapshot_at`、`target_snapshot_at`、`hours_since_publish`、`collection_delay_minutes`、`view_count`、`like_count`、`comment_count`、`favorite_count`、`share_count`、`coin_count`、`danmaku_count`、`follower_count_snapshot`、`data_source`、`notes`。
+
+## 查询示例
+
+```sql
+-- 最新 20 条高价值评论
+SELECT platform, platform_video_id, user_name, comment_text, like_count, commented_at
+FROM video_comments_readable
+WHERE is_high_value = 1
+ORDER BY commented_at DESC
+LIMIT 20;
+
+-- 各平台评论数与高价值评论数
+SELECT platform,
+       COUNT(*) AS comment_count,
+       SUM(CASE WHEN is_high_value = 1 THEN 1 ELSE 0 END) AS high_value_count
+FROM video_comments_readable
+GROUP BY platform;
+
+-- 某个视频的快照时间序列
+SELECT snapshot_at, checkpoint, view_count, like_count, comment_count, favorite_count
+FROM video_metric_snapshots_readable
+WHERE video_record_id = :video_record_id
+ORDER BY snapshot_at;
+
+-- 需要视图未展开的新字段时，再读原始 JSON
+SELECT record_id, json_extract(fields_json, '$.\"\u65b0字段\"') AS new_field
+FROM creators;
+```
+
+PowerShell 可直接用本机 `sqlite3` 查询：
+
+```powershell
+sqlite3 -header -column .\downloads\feishu-base\feishu-base.sqlite3 `
+  "SELECT platform, COUNT(*) AS count FROM video_comments_readable GROUP BY platform;"
+```
+
+Python 必须使用参数化 SQL，并在只读分析场景用 SQLite URI 只读打开：
+
+```python
+import sqlite3
+
+connection = sqlite3.connect(
+    "file:downloads/feishu-base/feishu-base.sqlite3?mode=ro",
+    uri=True,
+)
+rows = connection.execute(
+    """
+    SELECT comment_text, like_count
+    FROM video_comments_readable
+    WHERE platform_video_id = ?
+    ORDER BY like_count DESC
+    LIMIT ?
+    """,
+    ("BV1...", 20),
+).fetchall()
+```
+
+## 数据语义与限制
+
+- 本库是每日增量存档，不是业务写入源；需要改飞书数据时仍应通过现有飞书写入流程。
+- 四张表的增量游标来自飞书 `最后修改时间`，并保留 2 分钟重叠窗口；重叠记录会幂等 upsert。
+- 只有第一次初始化或人工执行 `--full` 才会全量读取；每日任务不全表扫描。
+- 为了保留历史，飞书中已删除的记录不会自动从本库删除，因此本库不是严格的当前状态镜像。
+- `platform`、`content_type`、`checkpoint` 等便捷列取飞书多选字段的第一个值；需要完整多选值时使用对应的 `*_json` 列。
+- `video_record_id`、`content_work_record_id` 取关联字段的第一个记录 ID；需要全部关联时使用 `related_videos_json` 或 `related_content_works_json`。
+- 旧记录可能没有新字段，视图中对应列会是 `NULL`，这是数据缺失的真实表达，不应用默认值掩盖。
+- 查询结果的数量以运行时数据库为准，不要把文档中的示例当成当前记录数。
+
+## 运行与排错
+
+```powershell
+# 每日增量同步（也是 Codex 自动化调用的命令）
+python .\sync_feishu_base_to_local.py
+
+# 查看视图定义
+sqlite3 .\downloads\feishu-base\feishu-base.sqlite3 ".schema video_comments_readable"
+
+# 查看各表游标
+sqlite3 -header -column .\downloads\feishu-base\feishu-base.sqlite3 `
+  "SELECT table_key, cursor_modified_at, updated_at FROM sync_state ORDER BY table_key;"
+
+# 查看最近成功同步
+sqlite3 -header -column .\downloads\feishu-base\feishu-base.sqlite3 `
+  "SELECT started_at, ended_at, status, mode, summary_json FROM sync_runs ORDER BY started_at DESC LIMIT 10;"
+```
+
+失败时必须查看最新的 `downloads/manifests/*-feishu-local-sync.json`。任一飞书表读取失败时，四张本地表和增量游标都不应部分推进。

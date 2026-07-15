@@ -34,6 +34,133 @@ TABLES = (
     TableSpec("video_metric_snapshots", "video_metric_snapshots"),
 )
 
+READABLE_VIEW_SQL = {
+    "creators_readable": """
+        CREATE VIEW creators_readable AS
+        SELECT
+            record_id,
+            json_extract(fields_json, '$.\"\u535a\u4e3b\u540d\u79f0\"') AS creator_name,
+            json_extract(fields_json, '$.\"\u5e73\u53f0\"[0]') AS platform,
+            json_extract(fields_json, '$.\"\u5e73\u53f0\"') AS platforms_json,
+            json_extract(fields_json, '$.\"\u5e73\u53f0\u7528\u6237ID\"') AS platform_user_id,
+            json_extract(fields_json, '$.\"\u4e3b\u9875\u94fe\u63a5\"') AS homepage_url,
+            json_extract(fields_json, '$.\"\u662f\u5426\u6301\u7eed\u8ddf\u8e2a\"') AS is_tracking,
+            json_extract(fields_json, '$.\"\u7c89\u4e1d\u6570\u6570\u5b57\"') AS follower_count,
+            json_extract(fields_json, '$.\"\u7c89\u4e1d\u6570\u663e\u793a\"') AS follower_count_display,
+            json_extract(fields_json, '$.\"\u5c0f\u7ea2\u4e66\u83b7\u8d5e\u6536\u85cf\u6570\u6570\u5b57\"') AS xhs_likes_and_favorites_count,
+            json_extract(fields_json, '$.\"\u5c0f\u7ea2\u4e66\u83b7\u8d5e\u6536\u85cf\u6570\u663e\u793a\"') AS xhs_likes_and_favorites_display,
+            json_extract(fields_json, '$.\"\u89c6\u9891\u91c7\u96c6\u7b56\u7565\"') AS video_collection_strategy,
+            json_extract(fields_json, '$.\"\u8de8\u5e73\u53f0\u4e3b\u4f53\u6807\u8bc6\"') AS cross_platform_identity,
+            json_extract(fields_json, '$.\"\u5206\u7c7b\u6807\u7b7e\"') AS category_tags_json,
+            json_extract(fields_json, '$.\"\u6765\u6e90\"') AS sources_json,
+            json_extract(fields_json, '$.\"\u5907\u6ce8\"') AS notes,
+            json_extract(fields_json, '$.\"\u6700\u8fd1\u91c7\u96c6\u65f6\u95f4\"') AS last_collected_at,
+            json_extract(fields_json, '$.\"\u5173\u8054\u89c6\u9891\"') AS related_videos_json,
+            COALESCE(json_array_length(json_extract(fields_json, '$.\"\u5173\u8054\u89c6\u9891\"')), 0)
+                AS related_video_count,
+            modified_at AS feishu_modified_at,
+            first_seen_at,
+            last_synced_at,
+            fields_json
+        FROM creators
+    """,
+    "favorites_readable": """
+        CREATE VIEW favorites_readable AS
+        SELECT
+            record_id,
+            json_extract(fields_json, '$.\"\u6536\u85cf\u540d\u79f0\"') AS favorite_name,
+            json_extract(fields_json, '$.\"\u5e73\u53f0\"[0]') AS platform,
+            json_extract(fields_json, '$.\"\u5e73\u53f0\"') AS platforms_json,
+            json_extract(fields_json, '$.\"\u5185\u5bb9\u7c7b\u578b\"[0]') AS content_type,
+            json_extract(fields_json, '$.\"\u5185\u5bb9\u7c7b\u578b\"') AS content_types_json,
+            json_extract(fields_json, '$.\"\u6536\u85cf\u5939\u94fe\u63a5\"') AS favorite_url,
+            json_extract(fields_json, '$.\"\u662f\u5426\u542f\u7528\"') AS is_enabled,
+            json_extract(fields_json, '$.\"\u6bcf\u6b21\u63d0\u53d6\u6570\u91cf\"') AS extraction_batch_size,
+            json_extract(fields_json, '$.\"\u63d0\u53d6\u72b6\u6001\"[0]') AS extraction_status,
+            json_extract(fields_json, '$.\"\u63d0\u53d6\u72b6\u6001\"') AS extraction_statuses_json,
+            json_extract(fields_json, '$.\"\u63d0\u53d6\u6570\u91cf\"') AS extracted_count,
+            json_extract(fields_json, '$.\"\u65b0\u589e\u5f85\u4e0b\u8f7d\u6570\u91cf\"') AS new_pending_download_count,
+            json_extract(fields_json, '$.\"\u6700\u8fd1\u63d0\u53d6\u65f6\u95f4\"') AS last_extracted_at,
+            json_extract(fields_json, '$.\"\u63d0\u53d6Manifest\u8def\u5f84\"') AS extraction_manifest_path,
+            json_extract(fields_json, '$.\"\u9519\u8bef\u4fe1\u606f\"') AS error_message,
+            json_extract(fields_json, '$.\"\u5907\u6ce8\"') AS notes,
+            json_extract(fields_json, '$.\"\u5173\u8054\u89c6\u9891\"') AS related_videos_json,
+            COALESCE(json_array_length(json_extract(fields_json, '$.\"\u5173\u8054\u89c6\u9891\"')), 0)
+                AS related_video_count,
+            modified_at AS feishu_modified_at,
+            first_seen_at,
+            last_synced_at,
+            fields_json
+        FROM favorites
+    """,
+    "video_comments_readable": """
+        CREATE VIEW video_comments_readable AS
+        SELECT
+            record_id,
+            json_extract(fields_json, '$.\"\u8bc4\u8bbaID\"') AS comment_id,
+            json_extract(fields_json, '$.\"\u5e73\u53f0\"[0]') AS platform,
+            json_extract(fields_json, '$.\"\u5e73\u53f0\"') AS platforms_json,
+            json_extract(fields_json, '$.\"\u5e73\u53f0\u89c6\u9891ID\"') AS platform_video_id,
+            json_extract(fields_json, '$.\"\u5173\u8054\u89c6\u9891\"[0].id') AS video_record_id,
+            json_extract(fields_json, '$.\"\u5173\u8054\u89c6\u9891\"') AS related_videos_json,
+            json_extract(fields_json, '$.\"\u8bc4\u8bba\u5185\u5bb9\"') AS comment_text,
+            json_extract(fields_json, '$.\"\u7528\u6237ID\"') AS user_id,
+            json_extract(fields_json, '$.\"\u7528\u6237\u6635\u79f0\"') AS user_name,
+            json_extract(fields_json, '$.\"\u7528\u6237\u6027\u522b\"') AS user_gender,
+            json_extract(fields_json, '$.\"\u7528\u6237\u7b7e\u540d\"') AS user_signature,
+            json_extract(fields_json, '$.\"\u5934\u50cf\u94fe\u63a5\"') AS avatar_url,
+            json_extract(fields_json, '$.\"\u8bc4\u8bba\u5c42\u7ea7\"') AS comment_level,
+            json_extract(fields_json, '$.\"\u6839\u8bc4\u8bbaID\"') AS root_comment_id,
+            json_extract(fields_json, '$.\"\u7236\u8bc4\u8bbaID\"') AS parent_comment_id,
+            json_extract(fields_json, '$.\"\u8bc4\u8bba\u65f6\u95f4\"') AS commented_at,
+            json_extract(fields_json, '$.\"\u70b9\u8d5e\u6570\"') AS like_count,
+            json_extract(fields_json, '$.\"\u56de\u590d\u6570\"') AS reply_count,
+            json_extract(fields_json, '$.\"\u662f\u5426\u9ad8\u4ef7\u503c\"') AS is_high_value,
+            json_extract(fields_json, '$.\"\u8bc4\u8bba\u6807\u7b7e\"') AS comment_tags_json,
+            json_extract(fields_json, '$.\"\u8bc4\u8bba\u6d1e\u5bdf\u5907\u6ce8\"') AS insight_notes,
+            json_extract(fields_json, '$.\"\u91c7\u96c6\u65f6\u95f4\"') AS collected_at,
+            modified_at AS feishu_modified_at,
+            first_seen_at,
+            last_synced_at,
+            fields_json
+        FROM video_comments
+    """,
+    "video_metric_snapshots_readable": """
+        CREATE VIEW video_metric_snapshots_readable AS
+        SELECT
+            record_id,
+            json_extract(fields_json, '$.\"\u5feb\u7167\u552f\u4e00\u952e\"') AS snapshot_key,
+            json_extract(fields_json, '$.\"\u5173\u8054\u89c6\u9891\"[0].id') AS video_record_id,
+            json_extract(fields_json, '$.\"\u5173\u8054\u89c6\u9891\"') AS related_videos_json,
+            json_extract(fields_json, '$.\"\u5173\u8054\u5185\u5bb9\u4f5c\u54c1\"[0].id') AS content_work_record_id,
+            json_extract(fields_json, '$.\"\u5173\u8054\u5185\u5bb9\u4f5c\u54c1\"') AS related_content_works_json,
+            json_extract(fields_json, '$.\"\u5e73\u53f0\"[0]') AS platform,
+            json_extract(fields_json, '$.\"\u5e73\u53f0\"') AS platforms_json,
+            json_extract(fields_json, '$.\"\u89c6\u9891\u6807\u9898\"') AS video_title,
+            json_extract(fields_json, '$.\"\u68c0\u67e5\u70b9\"[0]') AS checkpoint,
+            json_extract(fields_json, '$.\"\u68c0\u67e5\u70b9\"') AS checkpoints_json,
+            json_extract(fields_json, '$.\"\u5feb\u7167\u65f6\u95f4\"') AS snapshot_at,
+            json_extract(fields_json, '$.\"\u76ee\u6807\u5feb\u7167\u65f6\u95f4\"') AS target_snapshot_at,
+            json_extract(fields_json, '$.\"\u53d1\u5e03\u540e\u5c0f\u65f6\u6570\"') AS hours_since_publish,
+            json_extract(fields_json, '$.\"\u91c7\u96c6\u5ef6\u8fdf\u5206\u949f\"') AS collection_delay_minutes,
+            json_extract(fields_json, '$.\"\u64ad\u653e\u91cf\"') AS view_count,
+            json_extract(fields_json, '$.\"\u70b9\u8d5e\u91cf\"') AS like_count,
+            json_extract(fields_json, '$.\"\u8bc4\u8bba\u6570\"') AS comment_count,
+            json_extract(fields_json, '$.\"\u6536\u85cf\u6570\"') AS favorite_count,
+            json_extract(fields_json, '$.\"\u5206\u4eab\u6570\"') AS share_count,
+            json_extract(fields_json, '$.\"\u6295\u5e01\u6570\"') AS coin_count,
+            json_extract(fields_json, '$.\"\u5f39\u5e55\u6570\"') AS danmaku_count,
+            json_extract(fields_json, '$.\"\u7c89\u4e1d\u6570\u5feb\u7167\"') AS follower_count_snapshot,
+            json_extract(fields_json, '$.\"\u6570\u636e\u6765\u6e90\"') AS data_source,
+            json_extract(fields_json, '$.\"\u5907\u6ce8\"') AS notes,
+            modified_at AS feishu_modified_at,
+            first_seen_at,
+            last_synced_at,
+            fields_json
+        FROM video_metric_snapshots
+    """,
+}
+
 
 def now_str() -> str:
     return datetime.now().strftime(TIME_FORMAT)
@@ -304,6 +431,9 @@ def ensure_schema(connection: sqlite3.Connection) -> None:
         )
         """
     )
+    for view_name, create_sql in READABLE_VIEW_SQL.items():
+        connection.execute(f"DROP VIEW IF EXISTS {view_name}")
+        connection.execute(create_sql)
     connection.commit()
 
 

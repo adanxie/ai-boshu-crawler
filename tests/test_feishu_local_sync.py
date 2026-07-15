@@ -8,6 +8,72 @@ import sync_feishu_base_to_local as sync
 
 
 class FeishuLocalSyncTests(unittest.TestCase):
+    def test_readable_views_expose_business_columns_and_keep_raw_json(self):
+        with tempfile.TemporaryDirectory() as temp_dir:
+            connection = sync.connect_db(Path(temp_dir) / "mirror.sqlite3")
+            sync.ensure_schema(connection)
+            connection.execute(
+                """
+                INSERT INTO video_comments (
+                    record_id, fields_json, payload_hash, modified_at, first_seen_at, last_synced_at
+                ) VALUES (?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    "rec_comment",
+                    sync.canonical_fields(
+                        {
+                            "\u8bc4\u8bbaID": "comment-1",
+                            "\u5e73\u53f0": ["B\u7ad9"],
+                            "\u5e73\u53f0\u89c6\u9891ID": "BV1TEST",
+                            "\u5173\u8054\u89c6\u9891": [{"id": "rec_video"}],
+                            "\u8bc4\u8bba\u5185\u5bb9": "\u8fd9\u662f\u4e00\u6761\u53ef\u8bfb\u8bc4\u8bba",
+                            "\u70b9\u8d5e\u6570": 12,
+                            "\u662f\u5426\u9ad8\u4ef7\u503c": True,
+                        }
+                    ),
+                    "hash",
+                    "2026-07-15 20:00:00",
+                    "2026-07-15 22:00:00",
+                    "2026-07-15 22:00:00",
+                ),
+            )
+            row = connection.execute(
+                """
+                SELECT comment_id, platform, platform_video_id, video_record_id,
+                       comment_text, like_count, is_high_value, fields_json
+                FROM video_comments_readable
+                """
+            ).fetchone()
+            self.assertEqual(row["comment_id"], "comment-1")
+            self.assertEqual(row["platform"], "B\u7ad9")
+            self.assertEqual(row["video_record_id"], "rec_video")
+            self.assertEqual(row["comment_text"], "\u8fd9\u662f\u4e00\u6761\u53ef\u8bfb\u8bc4\u8bba")
+            self.assertEqual(row["like_count"], 12)
+            self.assertEqual(row["is_high_value"], 1)
+            self.assertEqual(json.loads(row["fields_json"])["\u5e73\u53f0\u89c6\u9891ID"], "BV1TEST")
+            connection.close()
+
+    def test_ensure_schema_recreates_all_readable_views(self):
+        with tempfile.TemporaryDirectory() as temp_dir:
+            connection = sync.connect_db(Path(temp_dir) / "mirror.sqlite3")
+            sync.ensure_schema(connection)
+            view_names = {
+                row[0]
+                for row in connection.execute(
+                    "SELECT name FROM sqlite_master WHERE type = 'view'"
+                ).fetchall()
+            }
+            self.assertEqual(view_names, set(sync.READABLE_VIEW_SQL))
+            sync.ensure_schema(connection)
+            recreated_view_names = {
+                row[0]
+                for row in connection.execute(
+                    "SELECT name FROM sqlite_master WHERE type = 'view'"
+                ).fetchall()
+            }
+            self.assertEqual(recreated_view_names, set(sync.READABLE_VIEW_SQL))
+            connection.close()
+
     def test_incremental_filter_uses_overlap_and_supported_operator(self):
         result = sync.incremental_filter("2026-07-15 22:00:30", 2)
         self.assertEqual(
