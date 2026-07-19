@@ -5,9 +5,11 @@
 本数据库是飞书 Base 中 `博主`、`视频`、`收藏`、`视频评论`、`视频数据快照` 五张表的本地增量存档。`内容作品` 尚未完成，`爬取任务日志` 不是当前分析看板的数据依赖，两者暂不进入本地镜像：
 
 - 数据库：`downloads/feishu-base/feishu-base.sqlite3`
+- 每日同步唯一入口：`run_feishu_local_sync.py`
 - 同步程序：`sync_feishu_base_to_local.py`
 - 口播稿可读版提取：`sync_feishu_transcript_docs_to_local.py`
 - 运行记录：`downloads/manifests/*-feishu-local-sync.json`
+- 统一管线记录：`downloads/manifests/*-feishu-local-pipeline.json`
 - 时间文本统一为本机时区的 `YYYY-MM-DD HH:MM:SS`
 
 新的 AI/分析任务应优先查询下文的 `*_readable` 视图。原始表是无损存档层，只在视图没有需要的字段时查询 `fields_json`。
@@ -140,7 +142,10 @@ rows = connection.execute(
 Base 的 `视频口播稿` 字段只保存飞书 Docx 链接。先同步五张 Base 表，再读取链接对应的文档，只把 `口播稿（可读版）` 以 Markdown 保存到 `downloads/feishu-docs/<video_record_id>/revisions/`。文件名包含飞书版本、提取器版本和纯净内容哈希：
 
 ```powershell
-# 首次回填或每日检查全部文档版本
+# 每日同步固定入口：Base 成功后才会同步纯净口播稿
+python .\run_feishu_local_sync.py
+
+# 仅在单独排错或人工回填时直接运行口播稿阶段
 python .\sync_feishu_transcript_docs_to_local.py
 
 # 小批量验证
@@ -152,12 +157,16 @@ python .\sync_feishu_transcript_docs_to_local.py --force
 
 每次运行都会生成 `downloads/manifests/*-feishu-transcript-mirror.json`。已有语料先用轻量目录读取检查 `revision_id`，并校验本地文件哈希。只有版本变化、文件异常或提取器升级时才重新拉取完整源文档。飞书读取请求会主动节流；只对服务端明确标记 `retryable=true` 的错误执行有限退避，并在终端输出每次重试。重试耗尽仍返回非零状态，不会吞错。文档链接被清空时只把状态标为 `orphaned`，不会自动删除本地文件。过往生成的完整文档文件不再被数据库引用，但迁移不会擅自删除它们。
 
+`run_feishu_local_sync.py` 还会检查两个子程序的退出码和本次新 manifest 的 `status`。任一阶段失败都不会运行下一阶段，并生成状态为 `failed` 的 `*-feishu-local-pipeline.json`。整条管线有跨平台进程锁，拒绝重叠执行。
+
 ## 生成内容情报看板
 
 `generate_creator_insight_dashboard.py` 只读查询本地 SQLite 的 `videos_readable`、
 `creators_readable`、`video_comments_readable` 和 `video_metric_snapshots_readable`，
 将最近 7 天的视频归纳为选题共振、可执行动作、数据表现、观众信号和值得带走的观点/工具。
 它不会读取半成品的 `内容作品`，也不会读取 `爬取任务日志`。
+
+**这是独立的展示/分析工具，不属于飞书本地同步管线，当前 Codex 同步自动化不得调用它。** 如需使用只能人工按需执行；未明确新的分析契约前，不创建新的分析自动化。
 
 ```powershell
 # 使用数据库中最新一条视频的发布日期作为窗口终点
@@ -170,7 +179,7 @@ python .\generate_creator_insight_dashboard.py `
 ```
 
 默认输出为 `outputs/creator-insight-dashboard.html`。HTML 已内嵌数据、样式和交互，
-生成后可直接离线打开；如需刷新数据，应依次运行 Base 增量同步、口播稿文档镜像和看板生成命令。
+生成后可直接离线打开。它的运行成败不得影响或改变飞书本地同步的成功状态。
 
 ## 数据语义与限制
 
@@ -186,10 +195,11 @@ python .\generate_creator_insight_dashboard.py `
 ## 运行与排错
 
 ```powershell
-# 每日增量同步（也是 Codex 自动化调用的命令）
-python .\sync_feishu_base_to_local.py
+# 每日增量同步（Codex 自动化唯一允许调用的命令）
+python .\run_feishu_local_sync.py
 
-# 增量检查并提取飞书口播稿可读版
+# 以下是单阶段排错命令，不是每日自动化入口
+python .\sync_feishu_base_to_local.py
 python .\sync_feishu_transcript_docs_to_local.py
 
 # 查看视图定义
@@ -204,4 +214,4 @@ sqlite3 -header -column .\downloads\feishu-base\feishu-base.sqlite3 `
   "SELECT started_at, ended_at, status, mode, summary_json FROM sync_runs ORDER BY started_at DESC LIMIT 10;"
 ```
 
-失败时必须查看最新的 `downloads/manifests/*-feishu-local-sync.json`。任一飞书表读取失败时，五张本地表和增量游标都不应部分推进。
+失败时先查看最新的 `downloads/manifests/*-feishu-local-pipeline.json`，再沿其 `stages[].manifest_path` 查看对应子 manifest。任一飞书表读取失败时，五张本地表和增量游标都不应部分推进。
