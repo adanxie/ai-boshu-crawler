@@ -123,6 +123,27 @@ rows = connection.execute(
 ).fetchall()
 ```
 
+## 生成内容情报看板
+
+`generate_creator_insight_dashboard.py` 只读查询本地 SQLite 的 `videos_readable`、
+`creators_readable`、`video_comments_readable` 和 `video_metric_snapshots_readable`，
+将最近 7 天的视频归纳为选题共振、可执行动作、数据表现、观众信号和值得带走的观点/工具。
+它不会读取半成品的 `内容作品`，也不会读取 `爬取任务日志`。
+
+```powershell
+# 使用数据库中最新一条视频的发布日期作为窗口终点
+python .\generate_creator_insight_dashboard.py
+
+# 指定分析窗口和输出位置
+python .\generate_creator_insight_dashboard.py `
+  --start-date 2026-07-13 `
+  --end-date 2026-07-19 `
+  --output .\outputs\creator-insight-dashboard.html
+```
+
+默认输出为 `outputs/creator-insight-dashboard.html`。HTML 已内嵌数据、样式和交互，
+生成后可直接离线打开；如需刷新数据，应先成功运行本地增量同步，再重新执行生成命令。
+
 ## 数据语义与限制
 
 - 本库是每日增量存档，不是业务写入源；需要改飞书数据时仍应通过现有飞书写入流程。

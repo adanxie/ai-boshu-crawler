@@ -24,6 +24,9 @@ lark-auth-qrcode.png
 downloads/
 bilibili-download-test/
 
+# Generated private analysis artifacts (contain creator data and local paths)
+outputs/creator-insight-dashboard.html
+
 # OS/editor noise
 .DS_Store
 Thumbs.db
