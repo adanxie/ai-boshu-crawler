@@ -128,6 +128,23 @@ READABLE_VIEW_SQL = {
             fields_json
         FROM videos
     """,
+    "video_transcript_mirrors_readable": """
+        CREATE VIEW video_transcript_mirrors_readable AS
+        SELECT
+            video_record_id,
+            document_url,
+            document_id,
+            revision_id,
+            local_markdown_path,
+            content_sha256,
+            content_bytes,
+            sync_status,
+            error_message,
+            checked_at,
+            mirrored_at,
+            source_video_modified_at
+        FROM video_transcript_mirrors
+    """,
     "favorites_readable": """
         CREATE VIEW favorites_readable AS
         SELECT
@@ -493,6 +510,30 @@ def ensure_schema(connection: sqlite3.Connection) -> None:
             summary_json TEXT NOT NULL,
             manifest_path TEXT NOT NULL
         )
+        """
+    )
+    connection.execute(
+        """
+        CREATE TABLE IF NOT EXISTS video_transcript_mirrors (
+            video_record_id TEXT PRIMARY KEY,
+            document_url TEXT NOT NULL,
+            document_id TEXT,
+            revision_id INTEGER,
+            local_markdown_path TEXT,
+            content_sha256 TEXT,
+            content_bytes INTEGER,
+            sync_status TEXT NOT NULL,
+            error_message TEXT,
+            checked_at TEXT NOT NULL,
+            mirrored_at TEXT,
+            source_video_modified_at TEXT
+        )
+        """
+    )
+    connection.execute(
+        """
+        CREATE INDEX IF NOT EXISTS idx_video_transcript_mirrors_status
+        ON video_transcript_mirrors(sync_status, checked_at)
         """
     )
     for view_name, create_sql in READABLE_VIEW_SQL.items():

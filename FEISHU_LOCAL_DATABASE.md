@@ -6,6 +6,7 @@
 
 - 数据库：`downloads/feishu-base/feishu-base.sqlite3`
 - 同步程序：`sync_feishu_base_to_local.py`
+- 口播稿文档镜像：`sync_feishu_transcript_docs_to_local.py`
 - 运行记录：`downloads/manifests/*-feishu-local-sync.json`
 - 时间文本统一为本机时区的 `YYYY-MM-DD HH:MM:SS`
 
@@ -17,6 +18,7 @@
 | --- | --- | --- | --- |
 | 原始镜像表 | `creators`, `videos`, `favorites`, `video_comments`, `video_metric_snapshots` | 保留飞书完整字段 JSON 和同步元数据 | 否，只由同步程序更新 |
 | AI 可读视图 | `creators_readable`, `videos_readable`, `favorites_readable`, `video_comments_readable`, `video_metric_snapshots_readable` | 把常用中文字段展平为稳定英文列 | 否，SQLite 视图为只读派生层 |
+| 口播稿镜像 | `video_transcript_mirrors` / `video_transcript_mirrors_readable` | 保存飞书文档版本、Markdown 路径、哈希和同步状态 | 否，只由文档镜像程序更新 |
 | 同步状态 | `sync_state` | 保存每张表的飞书最后修改时间游标 | 否 |
 | 同步历史 | `sync_runs` | 保存成功运行摘要和 manifest 路径 | 否 |
 
@@ -45,7 +47,13 @@
 
 主要列：`video_title`、`platform`、`platform_video_id`、`video_url`、`creator_record_id`、`published_at`、`duration_seconds`、`content_summary`、`key_points`、`high_like_comment_summary`、`user_pain_points`、`comment_controversies`、`expandable_topics`、`representative_comments`、`transcript_document_url`、`cleaned_transcript_path`、`transcript_status`、`video_download_status`、`comment_fetch_status`、`fetched_comment_count`、`related_metric_snapshots_json`、`related_metric_snapshot_count`。
 
-该视图是内容分析和 HTML 看板的主入口。飞书文档链接、本地口播稿路径、摘要/要点和评论洞察会与平台发布记录保持在同一行；分析任务应通过 `record_id` / `platform_video_id` 再关联评论和指标快照。
+该视图是内容分析和 HTML 看板的主入口。`transcript_document_url` 是飞书文档的权威来源链接；`cleaned_transcript_path` 是下载视频后生成的旧本地清洗稿，不等同于飞书文档镜像。分析任务应通过 `record_id` / `platform_video_id` 再关联口播稿镜像、评论和指标快照。
+
+### `video_transcript_mirrors_readable`
+
+主要列：`video_record_id`、`document_url`、`document_id`、`revision_id`、`local_markdown_path`、`content_sha256`、`content_bytes`、`sync_status`、`error_message`、`checked_at`、`mirrored_at`、`source_video_modified_at`。
+
+镜像程序以飞书文档 `revision_id` 判断正文是否变化。远端链接仍是权威来源；本地 Markdown 是可搜索、可离线分析的当前镜像。单条文档读取失败时会保留上一份成功镜像，并把状态标为 `error`。
 
 ### `favorites_readable`
 
@@ -69,11 +77,12 @@ WHERE is_high_value = 1
 ORDER BY commented_at DESC
 LIMIT 20;
 
--- 最近发布且已有可读口播稿的视频
-SELECT record_id, platform, video_title, published_at,
-       content_summary, key_points, cleaned_transcript_path
-FROM videos_readable
-WHERE transcript_status = '已转写'
+-- 最近发布且已有飞书口播稿本地镜像的视频
+SELECT v.record_id, v.platform, v.video_title, v.published_at,
+       v.content_summary, v.key_points, m.local_markdown_path, m.revision_id
+FROM videos_readable v
+JOIN video_transcript_mirrors_readable m ON m.video_record_id = v.record_id
+WHERE m.sync_status = 'ok'
 ORDER BY published_at DESC
 LIMIT 20;
 
@@ -123,6 +132,23 @@ rows = connection.execute(
 ).fetchall()
 ```
 
+## 同步飞书口播稿文档
+
+Base 的 `视频口播稿` 字段只保存飞书 Docx 链接。先同步五张 Base 表，再把链接对应的正文以 Markdown 镜像到 `downloads/feishu-docs/<video_record_id>/revisions/`。文件名包含文档版本和内容哈希，已成功的旧版本不会被覆盖：
+
+```powershell
+# 首次回填或每日检查全部文档版本
+python .\sync_feishu_transcript_docs_to_local.py
+
+# 小批量验证
+python .\sync_feishu_transcript_docs_to_local.py --max-records 3
+
+# 忽略已存 revision，强制重新读取正文
+python .\sync_feishu_transcript_docs_to_local.py --force
+```
+
+每次运行都会生成 `downloads/manifests/*-feishu-transcript-mirror.json`。已有镜像会先用轻量目录读取检查 `revision_id`，只有版本变化时才重新拉取完整正文。文档链接被清空时只把镜像状态标为 `orphaned`，不会自动删除本地文件。
+
 ## 生成内容情报看板
 
 `generate_creator_insight_dashboard.py` 只读查询本地 SQLite 的 `videos_readable`、
@@ -134,15 +160,14 @@ rows = connection.execute(
 # 使用数据库中最新一条视频的发布日期作为窗口终点
 python .\generate_creator_insight_dashboard.py
 
-# 指定分析窗口和输出位置
+# 指定最近天数和输出位置
 python .\generate_creator_insight_dashboard.py `
-  --start-date 2026-07-13 `
-  --end-date 2026-07-19 `
+  --days 7 `
   --output .\outputs\creator-insight-dashboard.html
 ```
 
 默认输出为 `outputs/creator-insight-dashboard.html`。HTML 已内嵌数据、样式和交互，
-生成后可直接离线打开；如需刷新数据，应先成功运行本地增量同步，再重新执行生成命令。
+生成后可直接离线打开；如需刷新数据，应依次运行 Base 增量同步、口播稿文档镜像和看板生成命令。
 
 ## 数据语义与限制
 
@@ -160,6 +185,9 @@ python .\generate_creator_insight_dashboard.py `
 ```powershell
 # 每日增量同步（也是 Codex 自动化调用的命令）
 python .\sync_feishu_base_to_local.py
+
+# 增量检查并镜像飞书口播稿正文
+python .\sync_feishu_transcript_docs_to_local.py
 
 # 查看视图定义
 sqlite3 .\downloads\feishu-base\feishu-base.sqlite3 ".schema video_comments_readable"
