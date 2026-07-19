@@ -2,7 +2,7 @@
 
 ## 用途与位置
 
-本数据库是飞书 Base 中 `博主`、`收藏`、`视频评论`、`视频数据快照` 四张表的本地增量存档：
+本数据库是飞书 Base 中 `博主`、`视频`、`收藏`、`视频评论`、`视频数据快照` 五张表的本地增量存档。`内容作品` 尚未完成，`爬取任务日志` 不是当前分析看板的数据依赖，两者暂不进入本地镜像：
 
 - 数据库：`downloads/feishu-base/feishu-base.sqlite3`
 - 同步程序：`sync_feishu_base_to_local.py`
@@ -15,8 +15,8 @@
 
 | 层次 | 对象 | 用途 | 是否允许业务任务写入 |
 | --- | --- | --- | --- |
-| 原始镜像表 | `creators`, `favorites`, `video_comments`, `video_metric_snapshots` | 保留飞书完整字段 JSON 和同步元数据 | 否，只由同步程序更新 |
-| AI 可读视图 | `creators_readable`, `favorites_readable`, `video_comments_readable`, `video_metric_snapshots_readable` | 把常用中文字段展平为稳定英文列 | 否，SQLite 视图为只读派生层 |
+| 原始镜像表 | `creators`, `videos`, `favorites`, `video_comments`, `video_metric_snapshots` | 保留飞书完整字段 JSON 和同步元数据 | 否，只由同步程序更新 |
+| AI 可读视图 | `creators_readable`, `videos_readable`, `favorites_readable`, `video_comments_readable`, `video_metric_snapshots_readable` | 把常用中文字段展平为稳定英文列 | 否，SQLite 视图为只读派生层 |
 | 同步状态 | `sync_state` | 保存每张表的飞书最后修改时间游标 | 否 |
 | 同步历史 | `sync_runs` | 保存成功运行摘要和 manifest 路径 | 否 |
 
@@ -41,6 +41,12 @@
 
 主要列：`creator_name`、`platform`、`platform_user_id`、`homepage_url`、`is_tracking`、`follower_count`、`follower_count_display`、`xhs_likes_and_favorites_count`、`video_collection_strategy`、`cross_platform_identity`、`category_tags_json`、`sources_json`、`notes`、`last_collected_at`、`related_videos_json`、`related_video_count`。
 
+### `videos_readable`
+
+主要列：`video_title`、`platform`、`platform_video_id`、`video_url`、`creator_record_id`、`published_at`、`duration_seconds`、`content_summary`、`key_points`、`high_like_comment_summary`、`user_pain_points`、`comment_controversies`、`expandable_topics`、`representative_comments`、`transcript_document_url`、`cleaned_transcript_path`、`transcript_status`、`video_download_status`、`comment_fetch_status`、`fetched_comment_count`、`related_metric_snapshots_json`、`related_metric_snapshot_count`。
+
+该视图是内容分析和 HTML 看板的主入口。飞书文档链接、本地口播稿路径、摘要/要点和评论洞察会与平台发布记录保持在同一行；分析任务应通过 `record_id` / `platform_video_id` 再关联评论和指标快照。
+
 ### `favorites_readable`
 
 主要列：`favorite_name`、`platform`、`content_type`、`favorite_url`、`is_enabled`、`extraction_batch_size`、`extraction_status`、`extracted_count`、`new_pending_download_count`、`last_extracted_at`、`extraction_manifest_path`、`error_message`、`notes`、`related_videos_json`、`related_video_count`。
@@ -61,6 +67,14 @@ SELECT platform, platform_video_id, user_name, comment_text, like_count, comment
 FROM video_comments_readable
 WHERE is_high_value = 1
 ORDER BY commented_at DESC
+LIMIT 20;
+
+-- 最近发布且已有可读口播稿的视频
+SELECT record_id, platform, video_title, published_at,
+       content_summary, key_points, cleaned_transcript_path
+FROM videos_readable
+WHERE transcript_status = '已转写'
+ORDER BY published_at DESC
 LIMIT 20;
 
 -- 各平台评论数与高价值评论数
@@ -112,7 +126,7 @@ rows = connection.execute(
 ## 数据语义与限制
 
 - 本库是每日增量存档，不是业务写入源；需要改飞书数据时仍应通过现有飞书写入流程。
-- 四张表的增量游标来自飞书 `最后修改时间`，并保留 2 分钟重叠窗口；重叠记录会幂等 upsert。
+- 五张表的增量游标来自飞书 `最后修改时间`，并保留 2 分钟重叠窗口；重叠记录会幂等 upsert。
 - 只有第一次初始化或人工执行 `--full` 才会全量读取；每日任务不全表扫描。
 - 为了保留历史，飞书中已删除的记录不会自动从本库删除，因此本库不是严格的当前状态镜像。
 - `platform`、`content_type`、`checkpoint` 等便捷列取飞书多选字段的第一个值；需要完整多选值时使用对应的 `*_json` 列。
@@ -138,4 +152,4 @@ sqlite3 -header -column .\downloads\feishu-base\feishu-base.sqlite3 `
   "SELECT started_at, ended_at, status, mode, summary_json FROM sync_runs ORDER BY started_at DESC LIMIT 10;"
 ```
 
-失败时必须查看最新的 `downloads/manifests/*-feishu-local-sync.json`。任一飞书表读取失败时，四张本地表和增量游标都不应部分推进。
+失败时必须查看最新的 `downloads/manifests/*-feishu-local-sync.json`。任一飞书表读取失败时，五张本地表和增量游标都不应部分推进。

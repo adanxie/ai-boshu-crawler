@@ -8,6 +8,66 @@ import sync_feishu_base_to_local as sync
 
 
 class FeishuLocalSyncTests(unittest.TestCase):
+    def test_sync_scope_includes_video_and_excludes_unneeded_tables(self):
+        self.assertEqual(
+            [spec.config_key for spec in sync.TABLES],
+            ["creators", "videos", "favorites", "video_comments", "video_metric_snapshots"],
+        )
+
+    def test_videos_readable_exposes_dashboard_columns_and_keeps_raw_json(self):
+        with tempfile.TemporaryDirectory() as temp_dir:
+            connection = sync.connect_db(Path(temp_dir) / "mirror.sqlite3")
+            sync.ensure_schema(connection)
+            connection.execute(
+                """
+                INSERT INTO videos (
+                    record_id, fields_json, payload_hash, modified_at, first_seen_at, last_synced_at
+                ) VALUES (?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    "rec_video",
+                    sync.canonical_fields(
+                        {
+                            "视频标题": "Agent 真实实测",
+                            "平台": ["B站"],
+                            "平台视频ID": "BV1VIDEO",
+                            "视频链接": "[video](https://example.com/video)",
+                            "关联博主": [{"id": "rec_creator"}],
+                            "发布时间": "2026-07-19 10:00:00",
+                            "内容摘要": "从真实任务验证 Agent 能力",
+                            "关键要点": "不只看演示",
+                            "用户痛点": "稳定性不足",
+                            "可延展选题": "连续一周实测",
+                            "清洗文案路径": "downloads/example/speech-clean.txt",
+                            "转写状态": ["已转写"],
+                            "指标快照": [{"id": "rec_snapshot"}],
+                        }
+                    ),
+                    "hash",
+                    "2026-07-19 12:00:00",
+                    "2026-07-19 12:01:00",
+                    "2026-07-19 12:01:00",
+                ),
+            )
+            row = connection.execute(
+                """
+                SELECT video_title, platform, platform_video_id, creator_record_id,
+                       content_summary, key_points, user_pain_points, expandable_topics,
+                       cleaned_transcript_path, transcript_status,
+                       related_metric_snapshot_count, fields_json
+                FROM videos_readable
+                """
+            ).fetchone()
+            self.assertEqual(row["video_title"], "Agent 真实实测")
+            self.assertEqual(row["platform"], "B站")
+            self.assertEqual(row["platform_video_id"], "BV1VIDEO")
+            self.assertEqual(row["creator_record_id"], "rec_creator")
+            self.assertEqual(row["content_summary"], "从真实任务验证 Agent 能力")
+            self.assertEqual(row["transcript_status"], "已转写")
+            self.assertEqual(row["related_metric_snapshot_count"], 1)
+            self.assertEqual(json.loads(row["fields_json"])["平台视频ID"], "BV1VIDEO")
+            connection.close()
+
     def test_readable_views_expose_business_columns_and_keep_raw_json(self):
         with tempfile.TemporaryDirectory() as temp_dir:
             connection = sync.connect_db(Path(temp_dir) / "mirror.sqlite3")
