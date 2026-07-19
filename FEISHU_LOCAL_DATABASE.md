@@ -6,7 +6,7 @@
 
 - 数据库：`downloads/feishu-base/feishu-base.sqlite3`
 - 同步程序：`sync_feishu_base_to_local.py`
-- 口播稿文档镜像：`sync_feishu_transcript_docs_to_local.py`
+- 口播稿可读版提取：`sync_feishu_transcript_docs_to_local.py`
 - 运行记录：`downloads/manifests/*-feishu-local-sync.json`
 - 时间文本统一为本机时区的 `YYYY-MM-DD HH:MM:SS`
 
@@ -18,7 +18,7 @@
 | --- | --- | --- | --- |
 | 原始镜像表 | `creators`, `videos`, `favorites`, `video_comments`, `video_metric_snapshots` | 保留飞书完整字段 JSON 和同步元数据 | 否，只由同步程序更新 |
 | AI 可读视图 | `creators_readable`, `videos_readable`, `favorites_readable`, `video_comments_readable`, `video_metric_snapshots_readable` | 把常用中文字段展平为稳定英文列 | 否，SQLite 视图为只读派生层 |
-| 口播稿镜像 | `video_transcript_mirrors` / `video_transcript_mirrors_readable` | 保存飞书文档版本、Markdown 路径、哈希和同步状态 | 否，只由文档镜像程序更新 |
+| 口播稿分析语料 | `video_transcript_mirrors` / `video_transcript_mirrors_readable` | 保存飞书文档版本、纯净可读版 Markdown 路径、哈希和同步状态 | 否，只由口播稿提取程序更新 |
 | 同步状态 | `sync_state` | 保存每张表的飞书最后修改时间游标 | 否 |
 | 同步历史 | `sync_runs` | 保存成功运行摘要和 manifest 路径 | 否 |
 
@@ -47,13 +47,15 @@
 
 主要列：`video_title`、`platform`、`platform_video_id`、`video_url`、`creator_record_id`、`published_at`、`duration_seconds`、`content_summary`、`key_points`、`high_like_comment_summary`、`user_pain_points`、`comment_controversies`、`expandable_topics`、`representative_comments`、`transcript_document_url`、`cleaned_transcript_path`、`transcript_status`、`video_download_status`、`comment_fetch_status`、`fetched_comment_count`、`related_metric_snapshots_json`、`related_metric_snapshot_count`。
 
-该视图是内容分析和 HTML 看板的主入口。`transcript_document_url` 是飞书文档的权威来源链接；`cleaned_transcript_path` 是下载视频后生成的旧本地清洗稿，不等同于飞书文档镜像。分析任务应通过 `record_id` / `platform_video_id` 再关联口播稿镜像、评论和指标快照。
+该视图是内容分析和 HTML 看板的主入口。`transcript_document_url` 是飞书文档的权威来源链接；`cleaned_transcript_path` 是下载视频后生成的旧本地清洗稿，不是后续分析语料。分析任务应通过 `record_id` / `platform_video_id` 关联 `video_transcript_mirrors_readable`，只读取其纯净可读版 Markdown。
 
 ### `video_transcript_mirrors_readable`
 
-主要列：`video_record_id`、`document_url`、`document_id`、`revision_id`、`local_markdown_path`、`content_sha256`、`content_bytes`、`sync_status`、`error_message`、`checked_at`、`mirrored_at`、`source_video_modified_at`。
+主要列：`video_record_id`、`document_url`、`document_id`、`revision_id`、`local_markdown_path`、`content_scope`、`extractor_version`、`content_sha256`、`content_bytes`、`source_content_sha256`、`source_content_bytes`、`sync_status`、`error_message`、`checked_at`、`mirrored_at`、`source_video_modified_at`。
 
-镜像程序以飞书文档 `revision_id` 判断正文是否变化。远端链接仍是权威来源；本地 Markdown 是可搜索、可离线分析的当前镜像。单条文档读取失败时会保留上一份成功镜像，并把状态标为 `error`。
+远端飞书文档仍是权威来源和完整的人类阅读版。本地 Markdown 只提取唯一的 `口播稿（可读版）` 章节，保留文档标题、口播稿主标题、小节标题和正文；不保存基本信息、内容摘要、关键要点、智能体说明、来源说明或原始 ASR。`content_scope` 必须为 `readable_transcript`，当前 `extractor_version` 为 `1`。
+
+提取程序以飞书文档 `revision_id` 判断源文档是否变化，同时每次校验本地文件的 SHA-256 和字节数。即使 revision 没变，本地文件被手工修改、丢失或提取器版本落后时也会重新读取并生成。可读版章节缺失、重复或为空时直接报错；单条文档失败时保留上一份成功语料并把状态标为 `error`。
 
 ### `favorites_readable`
 
@@ -83,6 +85,7 @@ SELECT v.record_id, v.platform, v.video_title, v.published_at,
 FROM videos_readable v
 JOIN video_transcript_mirrors_readable m ON m.video_record_id = v.record_id
 WHERE m.sync_status = 'ok'
+  AND m.content_scope = 'readable_transcript'
 ORDER BY published_at DESC
 LIMIT 20;
 
@@ -132,9 +135,9 @@ rows = connection.execute(
 ).fetchall()
 ```
 
-## 同步飞书口播稿文档
+## 同步飞书口播稿可读版
 
-Base 的 `视频口播稿` 字段只保存飞书 Docx 链接。先同步五张 Base 表，再把链接对应的正文以 Markdown 镜像到 `downloads/feishu-docs/<video_record_id>/revisions/`。文件名包含文档版本和内容哈希，已成功的旧版本不会被覆盖：
+Base 的 `视频口播稿` 字段只保存飞书 Docx 链接。先同步五张 Base 表，再读取链接对应的文档，只把 `口播稿（可读版）` 以 Markdown 保存到 `downloads/feishu-docs/<video_record_id>/revisions/`。文件名包含飞书版本、提取器版本和纯净内容哈希：
 
 ```powershell
 # 首次回填或每日检查全部文档版本
@@ -143,11 +146,11 @@ python .\sync_feishu_transcript_docs_to_local.py
 # 小批量验证
 python .\sync_feishu_transcript_docs_to_local.py --max-records 3
 
-# 忽略已存 revision，强制重新读取正文
+# 忽略已存 revision，强制重新读取并提取可读版
 python .\sync_feishu_transcript_docs_to_local.py --force
 ```
 
-每次运行都会生成 `downloads/manifests/*-feishu-transcript-mirror.json`。已有镜像会先用轻量目录读取检查 `revision_id`，只有版本变化时才重新拉取完整正文。文档链接被清空时只把镜像状态标为 `orphaned`，不会自动删除本地文件。
+每次运行都会生成 `downloads/manifests/*-feishu-transcript-mirror.json`。已有语料先用轻量目录读取检查 `revision_id`，并校验本地文件哈希。只有版本变化、文件异常或提取器升级时才重新拉取完整源文档。飞书读取请求会主动节流；只对服务端明确标记 `retryable=true` 的错误执行有限退避，并在终端输出每次重试。重试耗尽仍返回非零状态，不会吞错。文档链接被清空时只把状态标为 `orphaned`，不会自动删除本地文件。过往生成的完整文档文件不再被数据库引用，但迁移不会擅自删除它们。
 
 ## 生成内容情报看板
 
@@ -186,7 +189,7 @@ python .\generate_creator_insight_dashboard.py `
 # 每日增量同步（也是 Codex 自动化调用的命令）
 python .\sync_feishu_base_to_local.py
 
-# 增量检查并镜像飞书口播稿正文
+# 增量检查并提取飞书口播稿可读版
 python .\sync_feishu_transcript_docs_to_local.py
 
 # 查看视图定义

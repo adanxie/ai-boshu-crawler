@@ -136,8 +136,12 @@ READABLE_VIEW_SQL = {
             document_id,
             revision_id,
             local_markdown_path,
+            content_scope,
+            extractor_version,
             content_sha256,
             content_bytes,
+            source_content_sha256,
+            source_content_bytes,
             sync_status,
             error_message,
             checked_at,
@@ -520,14 +524,42 @@ def ensure_schema(connection: sqlite3.Connection) -> None:
             document_id TEXT,
             revision_id INTEGER,
             local_markdown_path TEXT,
+            content_scope TEXT,
+            extractor_version INTEGER,
             content_sha256 TEXT,
             content_bytes INTEGER,
+            source_content_sha256 TEXT,
+            source_content_bytes INTEGER,
             sync_status TEXT NOT NULL,
             error_message TEXT,
             checked_at TEXT NOT NULL,
             mirrored_at TEXT,
             source_video_modified_at TEXT
         )
+        """
+    )
+    mirror_columns = {
+        row["name"]
+        for row in connection.execute("PRAGMA table_info(video_transcript_mirrors)")
+    }
+    mirror_migrations = {
+        "content_scope": "TEXT",
+        "extractor_version": "INTEGER",
+        "source_content_sha256": "TEXT",
+        "source_content_bytes": "INTEGER",
+    }
+    for column_name, column_type in mirror_migrations.items():
+        if column_name not in mirror_columns:
+            connection.execute(
+                f"ALTER TABLE video_transcript_mirrors "
+                f"ADD COLUMN {column_name} {column_type}"
+            )
+    connection.execute(
+        """
+        UPDATE video_transcript_mirrors
+        SET content_scope = 'full_document'
+        WHERE content_scope IS NULL
+          AND local_markdown_path IS NOT NULL
         """
     )
     connection.execute(

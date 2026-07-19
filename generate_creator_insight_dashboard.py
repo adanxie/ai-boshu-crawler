@@ -245,9 +245,10 @@ def load_videos(connection: sqlite3.Connection, start: datetime, end: datetime) 
                v.high_like_comment_summary, v.user_pain_points,
                v.comment_controversies, v.expandable_topics,
                v.representative_comments, v.transcript_document_url,
-               v.cleaned_transcript_path, v.transcript_status,
                tm.document_url AS transcript_mirror_document_url,
                tm.local_markdown_path AS transcript_mirror_path,
+               tm.content_scope AS transcript_mirror_content_scope,
+               tm.extractor_version AS transcript_mirror_extractor_version,
                tm.content_sha256 AS transcript_mirror_sha256,
                tm.revision_id AS transcript_mirror_revision_id,
                tm.sync_status AS transcript_mirror_status,
@@ -276,6 +277,8 @@ def load_videos(connection: sqlite3.Connection, start: datetime, end: datetime) 
         item["transcript_document_url"] = extract_markdown_url(item["transcript_document_url"])
         mirror_is_current = (
             item.get("transcript_mirror_status") == "ok"
+            and item.get("transcript_mirror_content_scope") == "readable_transcript"
+            and item.get("transcript_mirror_extractor_version") == 1
             and item.get("transcript_mirror_document_url")
             == item.get("transcript_document_url")
             and file_hash_matches(
@@ -285,7 +288,6 @@ def load_videos(connection: sqlite3.Connection, start: datetime, end: datetime) 
         if not mirror_is_current:
             item["transcript_mirror_path"] = ""
         item["transcript_mirror_url"] = file_uri(item["transcript_mirror_path"])
-        item["legacy_transcript_file_url"] = file_uri(item["cleaned_transcript_path"])
         item["summary_short"] = first_sentence(item["content_summary"], 170)
         item["key_point_short"] = first_sentence(item["key_points"], 140)
         item["published_date"] = (item["published_at"] or "")[:10]
@@ -397,7 +399,9 @@ def build_value_cards(videos: list[dict[str, Any]]) -> list[dict[str, Any]]:
                     or video.get("transcript_document_url")
                     or "",
                     "transcript_label": (
-                        "本地镜像" if video.get("transcript_mirror_url") else "飞书原文"
+                        "本地纯净口播稿"
+                        if video.get("transcript_mirror_url")
+                        else "飞书原文"
                     ),
                     "summary": video.get("summary_short") or "",
                 },
@@ -455,7 +459,6 @@ def load_quality(connection: sqlite3.Connection, videos: list[dict[str, Any]]) -
             """
             SELECT COUNT(*) AS total,
                    SUM(CASE WHEN video_title IS NOT NULL AND trim(video_title) <> '' THEN 1 ELSE 0 END) AS titled,
-                   SUM(CASE WHEN cleaned_transcript_path IS NOT NULL AND trim(cleaned_transcript_path) <> '' THEN 1 ELSE 0 END) AS legacy_transcript_paths,
                    SUM(CASE WHEN content_summary IS NOT NULL AND trim(content_summary) <> '' THEN 1 ELSE 0 END) AS summaries,
                    SUM(CASE WHEN key_points IS NOT NULL AND trim(key_points) <> '' THEN 1 ELSE 0 END) AS key_points
             FROM videos_readable
@@ -484,9 +487,6 @@ def load_quality(connection: sqlite3.Connection, videos: list[dict[str, Any]]) -
     recent_count = len(videos)
     recent_summary_count = sum(bool(clean_text(video.get("content_summary"))) for video in videos)
     recent_mirror_count = sum(bool(video.get("transcript_mirror_url")) for video in videos)
-    recent_legacy_transcript_count = sum(
-        bool(clean_text(video.get("cleaned_transcript_path"))) for video in videos
-    )
     recent_comment_count = sum(bool(video.get("comment_rows")) for video in videos)
     recent_metric_count = sum(bool(video.get("metric_available")) for video in videos)
     return {
@@ -501,7 +501,6 @@ def load_quality(connection: sqlite3.Connection, videos: list[dict[str, Any]]) -
             "videos": recent_count,
             "summaries": recent_summary_count,
             "transcript_mirrors": recent_mirror_count,
-            "legacy_transcript_paths": recent_legacy_transcript_count,
             "comment_linked_videos": recent_comment_count,
             "metric_linked_videos": recent_metric_count,
         },
@@ -916,7 +915,7 @@ const table = document.getElementById('videoTable');
 table.innerHTML = DATA.videos.map(video => `
   <article class="video-row" data-platform="${esc(video.platform || '未标注')}" data-search="${esc([video.video_title,video.creator_name,video.summary_short].join(' ').toLowerCase())}">
     <div class="date">${esc(video.published_date)}<br>${esc(video.platform || '未标注')}</div>
-    <div><h3>${esc(video.video_title)}</h3><p>${esc(video.creator_name || '未标注博主')} · ${esc(video.key_point_short || video.summary_short)}</p><div class="link-row">${link(video.video_url,'原视频')}${link(video.transcript_document_url,'飞书原文')}${link(video.transcript_mirror_url,'本地镜像')}${!video.transcript_mirror_url ? link(video.legacy_transcript_file_url,'旧本地稿') : ''}</div></div>
+    <div><h3>${esc(video.video_title)}</h3><p>${esc(video.creator_name || '未标注博主')} · ${esc(video.key_point_short || video.summary_short)}</p><div class="link-row">${link(video.video_url,'原视频')}${link(video.transcript_document_url,'飞书原文')}${link(video.transcript_mirror_url,'本地纯净口播稿')}</div></div>
     <p>${esc(video.summary_short || '暂无内容摘要')}</p>
     <div class="video-metrics"><strong>${esc(video.view_display)}</strong>播放<br>评论样本 ${num(video.comment_rows)}</div>
   </article>`).join('');
@@ -946,12 +945,12 @@ document.getElementById('qualityPanel').innerHTML = `
     <div class="coverage-item"><strong>${num(overall.total)}</strong><span>本地视频总记录</span></div>
     <div class="coverage-item"><strong>${pct(overall.titled,overall.total)}</strong><span>标题覆盖</span></div>
     <div class="coverage-item"><strong>${pct(recent.summaries,recent.videos)}</strong><span>本期摘要覆盖</span></div>
-    <div class="coverage-item"><strong>${pct(recent.transcript_mirrors,recent.videos)}</strong><span>本期飞书口播稿已镜像</span></div>
+    <div class="coverage-item"><strong>${pct(recent.transcript_mirrors,recent.videos)}</strong><span>本期纯净口播稿覆盖</span></div>
     <div class="coverage-item"><strong>${recent.comment_linked_videos}/${recent.videos}</strong><span>本期有结构化评论的视频</span></div>
     <div class="coverage-item"><strong>${recent.metric_linked_videos}/${recent.videos}</strong><span>本期有指标快照的视频</span></div>
   </div></div>
   <div class="quality-notes"><h4>READ THIS BEFORE DECIDING</h4><ul>
-    <li>飞书“视频口播稿”链接是权威来源；本地镜像按文档 revision 校验，旧 speech-clean.txt 只在镜像缺失时作为回看兜底。</li>
+    <li>飞书“视频口播稿”链接是权威来源；本地分析语料按 revision 和 SHA 校验，只包含“口播稿（可读版）”，不读取旧 speech-clean.txt。</li>
     <li>结构化评论当前主要来自 B 站；抖音和小红书的“无评论洞察”不是零关注，而是数据未覆盖。</li>
     <li>指标快照检查点不同，页面只展示观察值，不把不同平台或不同发布时间直接当同口径排行榜。</li>
     <li>主题聚类使用本地标题、摘要和关键要点的可解释关键词匹配；共识、张力与机会由本期证据人工校准。</li>

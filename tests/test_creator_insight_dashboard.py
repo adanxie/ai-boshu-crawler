@@ -45,9 +45,10 @@ class CreatorInsightDashboardTests(unittest.TestCase):
                 """
                 INSERT INTO video_transcript_mirrors (
                     video_record_id, document_url, document_id, revision_id,
-                    local_markdown_path, content_sha256, content_bytes, sync_status,
+                    local_markdown_path, content_scope, extractor_version,
+                    content_sha256, content_bytes, sync_status,
                     checked_at, mirrored_at, source_video_modified_at
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, 'ok', ?, ?, ?)
+                ) VALUES (?, ?, ?, ?, ?, 'readable_transcript', 1, ?, ?, 'ok', ?, ?, ?)
                 """,
                 (
                     "rec_video",
@@ -68,6 +69,18 @@ class CreatorInsightDashboardTests(unittest.TestCase):
 
             current = dashboard.load_videos(connection, start, end)[0]
             self.assertTrue(current["transcript_mirror_url"].startswith("file:"))
+            self.assertNotIn("cleaned_transcript_path", current)
+
+            connection.execute(
+                "UPDATE video_transcript_mirrors SET content_scope = 'full_document'"
+            )
+            connection.commit()
+            wrong_scope = dashboard.load_videos(connection, start, end)[0]
+            self.assertEqual(wrong_scope["transcript_mirror_url"], "")
+            connection.execute(
+                "UPDATE video_transcript_mirrors SET content_scope = 'readable_transcript'"
+            )
+            connection.commit()
 
             connection.execute(
                 "UPDATE video_transcript_mirrors SET document_url = ?",

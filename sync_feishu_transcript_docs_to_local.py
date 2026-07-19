@@ -8,6 +8,7 @@ import os
 import re
 import sqlite3
 import subprocess
+import time
 from dataclasses import asdict, dataclass
 from datetime import datetime
 from pathlib import Path
@@ -29,9 +30,17 @@ from sync_feishu_base_to_local import (
 )
 
 DEFAULT_OUTPUT_ROOT = ROOT / "downloads" / "feishu-docs"
+CONTENT_SCOPE = "readable_transcript"
+EXTRACTOR_VERSION = 1
+FETCH_MIN_INTERVAL_SECONDS = 0.75
+FETCH_RETRY_DELAYS_SECONDS = (2, 5, 10, 20, 30)
 MARKDOWN_TARGET_PATTERN = re.compile(r"\[[^]]*\]\((https?://[^\s)>]+)\)")
 URL_PATTERN = re.compile(r"https?://[^\s\])>]+")
 DOCUMENT_PATH_PATTERN = re.compile(r"^/(?:docx|wiki)/[^/]+/?$")
+MARKDOWN_HEADING_PATTERN = re.compile(r"^(#{1,6})\s+(.+?)\s*$")
+READABLE_HEADING_PATTERN = re.compile(r"^\s*口播稿[（(]可读版[）)]\s*$")
+TITLE_PATTERN = re.compile(r"^<title>.*</title>\s*$")
+_last_fetch_started_at: float | None = None
 
 
 @dataclass(frozen=True)
@@ -69,7 +78,9 @@ def now_str() -> str:
 
 def parse_args() -> argparse.Namespace:
     parser = argparse.ArgumentParser(
-        description="Mirror Feishu 视频口播稿 documents to local Markdown files."
+        description=(
+            "Extract Feishu 视频口播稿 readable sections to local Markdown files."
+        )
     )
     parser.add_argument("--db", type=Path, default=DEFAULT_DB_PATH)
     parser.add_argument("--config", type=Path, default=CONFIG_PATH)
@@ -110,6 +121,31 @@ def load_profile(config_path: Path) -> str:
     return profile
 
 
+def pace_fetch_request() -> None:
+    global _last_fetch_started_at
+    now = time.monotonic()
+    if _last_fetch_started_at is not None:
+        remaining = FETCH_MIN_INTERVAL_SECONDS - (now - _last_fetch_started_at)
+        if remaining > 0:
+            time.sleep(remaining)
+    _last_fetch_started_at = time.monotonic()
+
+
+def parse_error_envelope(text: str) -> dict[str, Any]:
+    try:
+        payload = json.loads(text)
+    except (json.JSONDecodeError, TypeError):
+        return {}
+    return payload if isinstance(payload, dict) else {}
+
+
+def retryable_error(payload: dict[str, Any]) -> dict[str, Any] | None:
+    error = payload.get("error")
+    if isinstance(error, dict) and error.get("retryable") is True:
+        return error
+    return None
+
+
 def run_docs_fetch(
     profile: str,
     document_url: str,
@@ -132,40 +168,59 @@ def run_docs_fetch(
         "markdown",
         "--detail",
         "simple",
-        "--scope",
-        scope,
     ]
+    if scope != "full":
+        args.extend(["--scope", scope])
     if scope == "outline":
         args.extend(["--max-depth", "1"])
     if revision_id is not None:
         args.extend(["--revision-id", str(revision_id)])
     args.extend(["--format", "json"])
-    result = subprocess.run(
-        args,
-        cwd=ROOT,
-        env=command_env(),
-        text=True,
-        encoding="utf-8",
-        errors="replace",
-        stdout=subprocess.PIPE,
-        stderr=subprocess.PIPE,
-        timeout=timeout,
-    )
-    if result.returncode != 0:
-        error_message = result.stderr.strip()[-1200:] or "no error details"
-        raise RuntimeError(
-            f"lark-cli docs +fetch failed with exit {result.returncode}; "
-            f"stderr={error_message!r}"
+    payload: dict[str, Any] = {}
+    for attempt in range(len(FETCH_RETRY_DELAYS_SECONDS) + 1):
+        pace_fetch_request()
+        result = subprocess.run(
+            args,
+            cwd=ROOT,
+            env=command_env(),
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            timeout=timeout,
         )
-    try:
-        payload = json.loads(result.stdout)
-    except json.JSONDecodeError as exc:
-        raise RuntimeError("lark-cli docs +fetch returned malformed JSON") from exc
-    if payload.get("ok") is not True:
-        error = payload.get("error") or {}
+        if result.returncode == 0:
+            try:
+                payload = json.loads(result.stdout)
+            except json.JSONDecodeError as exc:
+                raise RuntimeError("lark-cli docs +fetch returned malformed JSON") from exc
+            error = retryable_error(payload)
+            if payload.get("ok") is True:
+                break
+        else:
+            error = retryable_error(parse_error_envelope(result.stderr.strip()))
+        if error and attempt < len(FETCH_RETRY_DELAYS_SECONDS):
+            delay = FETCH_RETRY_DELAYS_SECONDS[attempt]
+            print(
+                "[transcript-mirror] Feishu fetch retryable error "
+                f"{error.get('code') or error.get('subtype') or error.get('type')}; "
+                f"retry {attempt + 1}/{len(FETCH_RETRY_DELAYS_SECONDS)} in {delay}s",
+                flush=True,
+            )
+            time.sleep(delay)
+            continue
+        if result.returncode != 0:
+            error_message = result.stderr.strip()[-1200:] or "no error details"
+            raise RuntimeError(
+                f"lark-cli docs +fetch failed with exit {result.returncode}; "
+                f"stderr={error_message!r}"
+            )
+        response_error = payload.get("error") or {}
         raise RuntimeError(
             f"lark-cli docs +fetch returned not ok: "
-            f"{error.get('code') or error.get('type')}: {error.get('message') or 'unknown error'}"
+            f"{response_error.get('code') or response_error.get('type')}: "
+            f"{response_error.get('message') or 'unknown error'}"
         )
     document = ((payload.get("data") or {}).get("document") or {})
     document_id = str(document.get("document_id") or "").strip()
@@ -248,6 +303,71 @@ def content_hash(content: str) -> str:
     return hashlib.sha256(content.encode("utf-8")).hexdigest()
 
 
+def file_hash(path: Path) -> str:
+    digest = hashlib.sha256()
+    with path.open("rb") as handle:
+        for chunk in iter(lambda: handle.read(1024 * 1024), b""):
+            digest.update(chunk)
+    return digest.hexdigest()
+
+
+def extract_readable_transcript_markdown(content: str) -> str:
+    source = normalized_markdown(content)
+    if not source.strip():
+        raise RuntimeError("Feishu transcript document is empty")
+    lines = source.splitlines()
+    matches: list[tuple[int, int]] = []
+    for index, line in enumerate(lines):
+        heading = MARKDOWN_HEADING_PATTERN.match(line)
+        if heading and READABLE_HEADING_PATTERN.fullmatch(heading.group(2)):
+            matches.append((index, len(heading.group(1))))
+    if len(matches) != 1:
+        raise RuntimeError(
+            "Expected exactly one 口播稿（可读版） heading; "
+            f"found {len(matches)}"
+        )
+    start_index, heading_level = matches[0]
+    end_index = len(lines)
+    for index in range(start_index + 1, len(lines)):
+        heading = MARKDOWN_HEADING_PATTERN.match(lines[index])
+        if heading and len(heading.group(1)) <= heading_level:
+            end_index = index
+            break
+    body = lines[start_index + 1 : end_index]
+    while body and not body[0].strip():
+        body.pop(0)
+    if body and re.match(r"^<callout(?:\s|>)", body[0].strip()):
+        closing_indexes = [
+            index for index, line in enumerate(body) if line.strip() == "</callout>"
+        ]
+        if not closing_indexes:
+            raise RuntimeError("Readable transcript callout is not closed")
+        body = body[closing_indexes[0] + 1 :]
+        while body and not body[0].strip():
+            body.pop(0)
+    while body and not body[-1].strip():
+        body.pop()
+    if not any(line.strip() for line in body):
+        raise RuntimeError("口播稿（可读版） section is empty")
+    title = next((line.strip() for line in lines if TITLE_PATTERN.match(line)), "")
+    output_lines = ([title, ""] if title else []) + ["# 视频口播稿", ""] + body
+    return normalized_markdown("\n".join(output_lines))
+
+
+def stored_mirror_is_valid(current: sqlite3.Row | None, path: Path | None) -> bool:
+    if not current or not path or not path.is_file():
+        return False
+    if current["content_scope"] != CONTENT_SCOPE:
+        return False
+    if current["extractor_version"] != EXTRACTOR_VERSION:
+        return False
+    expected_hash = str(current["content_sha256"] or "")
+    if not expected_hash or file_hash(path) != expected_hash:
+        return False
+    expected_bytes = current["content_bytes"]
+    return expected_bytes is not None and path.stat().st_size == int(expected_bytes)
+
+
 def existing_mirror(
     connection: sqlite3.Connection, video_record_id: str
 ) -> sqlite3.Row | None:
@@ -322,14 +442,17 @@ def save_mirror(
     output_root: Path,
     checked_at: str,
 ) -> MirrorResult:
-    content = normalized_markdown(document.content)
-    if not content.strip():
-        raise RuntimeError("Feishu transcript document is empty")
+    source_content = normalized_markdown(document.content)
+    content = extract_readable_transcript_markdown(source_content)
     digest = content_hash(content)
+    source_digest = content_hash(source_content)
     if not re.fullmatch(r"[A-Za-z0-9_-]+", candidate.video_record_id):
         raise RuntimeError("Invalid video record id for local mirror path")
     document_key = hashlib.sha256(document.document_id.encode("utf-8")).hexdigest()[:10]
-    file_stem = f"rev-{document.revision_id}-{document_key}-{digest[:12]}"
+    file_stem = (
+        f"rev-{document.revision_id}-{document_key}-"
+        f"readable-v{EXTRACTOR_VERSION}-{digest[:12]}"
+    )
     target_dir = output_root / candidate.video_record_id / "revisions"
     markdown_path = target_dir / f"{file_stem}.md"
     metadata_path = target_dir / f"{file_stem}.json"
@@ -341,8 +464,12 @@ def save_mirror(
         "document_url": candidate.document_url,
         "document_id": document.document_id,
         "revision_id": document.revision_id,
+        "content_scope": CONTENT_SCOPE,
+        "extractor_version": EXTRACTOR_VERSION,
         "content_sha256": digest,
         "content_bytes": len(content.encode("utf-8")),
+        "source_content_sha256": source_digest,
+        "source_content_bytes": len(source_content.encode("utf-8")),
         "mirrored_at": checked_at,
     }
     write_json_atomic(metadata_path, metadata)
@@ -366,16 +493,22 @@ def save_mirror(
         """
         INSERT INTO video_transcript_mirrors (
             video_record_id, document_url, document_id, revision_id,
-            local_markdown_path, content_sha256, content_bytes, sync_status,
+            local_markdown_path, content_scope, extractor_version,
+            content_sha256, content_bytes, source_content_sha256,
+            source_content_bytes, sync_status,
             error_message, checked_at, mirrored_at, source_video_modified_at
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, 'ok', NULL, ?, ?, ?)
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'ok', NULL, ?, ?, ?)
         ON CONFLICT(video_record_id) DO UPDATE SET
             document_url = excluded.document_url,
             document_id = excluded.document_id,
             revision_id = excluded.revision_id,
             local_markdown_path = excluded.local_markdown_path,
+            content_scope = excluded.content_scope,
+            extractor_version = excluded.extractor_version,
             content_sha256 = excluded.content_sha256,
             content_bytes = excluded.content_bytes,
+            source_content_sha256 = excluded.source_content_sha256,
+            source_content_bytes = excluded.source_content_bytes,
             sync_status = 'ok',
             error_message = NULL,
             checked_at = excluded.checked_at,
@@ -388,8 +521,12 @@ def save_mirror(
             document.document_id,
             document.revision_id,
             local_path,
+            CONTENT_SCOPE,
+            EXTRACTOR_VERSION,
             digest,
             metadata["content_bytes"],
+            source_digest,
+            metadata["source_content_bytes"],
             checked_at,
             checked_at,
             candidate.source_video_modified_at,
@@ -459,9 +596,13 @@ def mirror_candidate(
         else None
     )
     same_source = bool(current and current["document_url"] == candidate.document_url)
-    if not force and same_source and current_path and current_path.is_file():
+    if not force and same_source:
         probe = fetcher(profile, candidate.document_url, scope="outline", revision_id=None)
-        if current["revision_id"] == probe.revision_id:
+        if (
+            current["revision_id"] == probe.revision_id
+            and current["document_id"] == probe.document_id
+            and stored_mirror_is_valid(current, current_path)
+        ):
             return mark_unchanged(connection, candidate, probe, checked_at)
         document = fetcher(
             profile,
@@ -523,7 +664,8 @@ def sync_mirrors(
         results.append(result)
         print(
             f"[transcript-mirror] {index}/{total} "
-            f"{candidate.video_record_id} {result.status}"
+            f"{candidate.video_record_id} {result.status}",
+            flush=True,
         )
     return results
 
@@ -612,6 +754,8 @@ def main() -> int:
         "ended_at": now_str(),
         "database": str(args.db.resolve()),
         "output_root": str(args.output_root.resolve()),
+        "content_scope": CONTENT_SCOPE,
+        "extractor_version": EXTRACTOR_VERSION,
         "candidate_count": len(candidates),
         "counts": {**counts, "orphaned": orphaned},
         "fatal_error": fatal_error,
