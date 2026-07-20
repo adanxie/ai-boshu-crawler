@@ -1,6 +1,6 @@
 ---
 name: creator-daily-analysis
-description: Analyze every tracked creator video published in the current local-day window after the latest successful Feishu local sync, using the complete mirrored readable transcript plus current metrics and representative comments, then write a traceable daily real-time signal report. Use for 每日分析, 今日热点, 今天博主讲了什么, 实时内容信号, or the scheduled 18:00 creator analysis in the AI博主爬取 project.
+description: Analyze every tracked creator video published in the current local-day window after the latest successful Feishu local sync, using the complete mirrored readable transcript plus current metrics and representative comments, then write structured analysis JSON and render a traceable standalone HTML daily real-time signal report. Use for 每日分析, 今日热点, 今天博主讲了什么, 实时内容信号, or the scheduled 18:00 creator analysis in the AI博主爬取 project.
 ---
 
 # Creator Daily Analysis
@@ -29,8 +29,14 @@ Read `CREATOR_ANALYSIS.md` completely before starting. It is the shared data, pr
    python .\prepare_creator_analysis.py validate-profiles --packet <packet-path>
    ```
 
-5. Read all profiles in the packet, current metric snapshots, and representative comments. Write the report to `outputs/creator-analysis/reports/daily/YYYY-MM-DD-daily.md`, where the date comes from the packet window end.
-6. Validate coverage:
+5. Read all profiles in the packet, current metric snapshots, and representative comments. Write `creator-analysis-report/v1` structured data to `outputs/creator-analysis/report-data/daily/YYYY-MM-DD-daily.json`, where the date comes from the packet window end.
+6. Render the standalone HTML report:
+
+   ```powershell
+   python .\render_creator_analysis_report.py --packet <packet-path> --analysis <report-data-json> --output outputs\creator-analysis\reports\daily\YYYY-MM-DD-daily.html
+   ```
+
+7. Validate the HTML structure and coverage:
 
    ```powershell
    python .\prepare_creator_analysis.py validate-report --packet <packet-path> --report <report-path>
@@ -38,18 +44,15 @@ Read `CREATOR_ANALYSIS.md` completely before starting. It is the shared data, pr
 
 ## Daily Report Contract
 
-Use these sections:
+Use these section IDs and titles in the structured report data:
 
-- `数据范围与完整性`
-- `今日样本概览`
-- `实时内容信号`
-- `新出现的观点、工具与案例`
-- `率先发声与跟进关系`
-- `当前热度辅助信号`
-- `值得继续观察`
-- `样本清单`
+- `realtime-signals` — `实时内容信号`
+- `new-ideas-tools` — `新出现的观点、工具与案例`
+- `first-movers` — `率先发声与跟进关系`
+- `heat-signals` — `当前热度辅助信号`
+- `watchlist` — `值得继续观察`
 
-Include every `video_record_id` in `样本清单`, with creator, platform, title, publish time, source link, transcript path, and profile path.
+Do not hand-author the final HTML. The renderer adds data range, sample overview, complete sample ledger, source links, transcript/profile paths, filters, charts, and interactions from the packet. Keep all human analysis in the structured JSON and cite supporting `video_record_id` values for each finding.
 
 Use `信号` or `今日出现` for one-day findings. Do not call a topic a stable trend solely because one creator mentioned it. Separate transcript evidence from inference and name supporting video record IDs for every cross-video claim.
 
@@ -57,4 +60,4 @@ Metrics are single capture-time snapshots. Use them only as auxiliary current he
 
 ## Final Reply
 
-Report the window, video/creator counts, profile created/reused counts, report path, packet path, and any concrete data limitation. If there are no videos, still write and validate a short zero-sample report; do not pull older videos into the window.
+Report the window, video/creator counts, profile created/reused counts, report-data JSON path, final HTML path, packet path, and any concrete data limitation. If there are no videos, still write, render, and validate a zero-sample HTML report; do not pull older videos into the window.

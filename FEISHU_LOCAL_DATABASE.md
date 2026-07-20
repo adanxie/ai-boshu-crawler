@@ -161,7 +161,7 @@ python .\sync_feishu_transcript_docs_to_local.py --force
 
 ## 内容分析层
 
-每日、三日、每周内容分析以 `CREATOR_ANALYSIS.md` 为唯一契约。三个 Codex 任务共用 `prepare_creator_analysis.py` 生成的确定性输入包和按口播稿 SHA 缓存的视频级内容画像，但分别调用项目内 `creator-daily-analysis`、`creator-three-day-analysis`、`creator-weekly-analysis` skill。分析只读本地镜像，不向 SQLite 视图或飞书写回。
+每日、三日、每周内容分析以 `CREATOR_ANALYSIS.md` 为唯一契约。三个 Codex 任务共用 `prepare_creator_analysis.py` 生成的确定性输入包和按口播稿 SHA 缓存的视频级内容画像，但分别调用项目内 `creator-daily-analysis`、`creator-three-day-analysis`、`creator-weekly-analysis` skill。AI 写入结构化报告 JSON，`render_creator_analysis_report.py` 统一生成独立离线 HTML 最终报告。分析只读本地镜像，不向 SQLite 视图或飞书写回。
 
 ```powershell
 python .\prepare_creator_analysis.py prepare --window daily

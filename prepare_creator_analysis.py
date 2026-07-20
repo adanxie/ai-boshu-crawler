@@ -18,6 +18,7 @@ WINDOWS = {
 }
 PACKET_SCHEMA = "creator-analysis-input/v1"
 PROFILE_SCHEMA = "creator-video-profile/v1"
+HTML_REPORT_SCHEMA = "creator-analysis-html/v1"
 
 
 class AnalysisPreparationError(RuntimeError):
@@ -512,13 +513,36 @@ def validate_report_command(args: argparse.Namespace) -> int:
         raise AnalysisPreparationError(f"分析包 schema 不匹配：{packet_path}")
     if not report_path.is_file():
         raise AnalysisPreparationError(f"报告不存在：{report_path}")
+    if report_path.suffix.lower() != ".html":
+        raise AnalysisPreparationError(f"最终报告必须是 HTML：{report_path}")
     report = report_path.read_text(encoding="utf-8")
-    if len(report.strip()) < 200:
+    report_lower = report.lower()
+    if len(report.strip()) < 2_000:
         raise AnalysisPreparationError(f"报告内容过短：{report_path}")
+    required_markers = [
+        "<!doctype html>",
+        '<html lang="zh-cn">',
+        f'<meta name="creator-analysis-report-schema" content="{HTML_REPORT_SCHEMA}">',
+        "<style>",
+        "<script>",
+    ]
+    missing_markers = [marker for marker in required_markers if marker not in report_lower]
+    if missing_markers:
+        raise AnalysisPreparationError(
+            f"HTML 报告缺少必需结构：{missing_markers}"
+        )
+    forbidden_external_assets = ["<script src=", '<link rel="stylesheet"']
+    found_external_assets = [
+        marker for marker in forbidden_external_assets if marker in report_lower
+    ]
+    if found_external_assets:
+        raise AnalysisPreparationError(
+            f"HTML 报告必须离线自包含，发现外部资源：{found_external_assets}"
+        )
     missing_video_ids = [
         str(video.get("video_record_id"))
         for video in packet.get("videos", [])
-        if str(video.get("video_record_id")) not in report
+        if f'data-video-record-id="{video.get("video_record_id")}"' not in report
     ]
     if missing_video_ids:
         raise AnalysisPreparationError(
@@ -528,6 +552,7 @@ def validate_report_command(args: argparse.Namespace) -> int:
         json.dumps(
             {
                 "status": "success",
+                "schema_version": HTML_REPORT_SCHEMA,
                 "packet": str(packet_path),
                 "report": str(report_path),
                 "videos": len(packet.get("videos", [])),
@@ -572,7 +597,7 @@ def build_parser() -> argparse.ArgumentParser:
     validate_profiles.add_argument("--packet", required=True)
 
     validate_report = subparsers.add_parser(
-        "validate-report", help="校验报告覆盖了分析包内的全部视频。"
+        "validate-report", help="校验独立 HTML 报告结构和全部视频覆盖。"
     )
     validate_report.add_argument("--packet", required=True)
     validate_report.add_argument("--report", required=True)

@@ -1,6 +1,6 @@
 ---
 name: creator-three-day-analysis
-description: Analyze every tracked creator video published in the latest three-local-day window after the newest successful Feishu local sync, using complete readable transcripts, reusable video profiles, current metric snapshots, and representative comments to confirm topic spread, cross-creator follow-up, heating, fading, or isolated signals. Use for 三日分析, 近三天热点, 话题扩散, or the scheduled every-three-days 18:30 analysis in the AI博主爬取 project.
+description: Analyze every tracked creator video published in the latest three-local-day window after the newest successful Feishu local sync, using complete readable transcripts, reusable video profiles, current metric snapshots, and representative comments, then write structured analysis JSON and render a standalone HTML report that confirms topic spread, cross-creator follow-up, heating, fading, or isolated signals. Use for 三日分析, 近三天热点, 话题扩散, or the scheduled every-three-days 18:30 analysis in the AI博主爬取 project.
 ---
 
 # Creator Three-Day Analysis
@@ -29,8 +29,14 @@ Read `CREATOR_ANALYSIS.md` completely before starting. It is the shared data, pr
    python .\prepare_creator_analysis.py validate-profiles --packet <packet-path>
    ```
 
-5. Read every profile, current metric snapshot, and representative comment in the packet. Write `outputs/creator-analysis/reports/three-day/YYYY-MM-DD-three-day.md` using the packet window-end date.
-6. Validate report coverage:
+5. Read every profile, current metric snapshot, and representative comment in the packet. Write `creator-analysis-report/v1` data to `outputs/creator-analysis/report-data/three-day/YYYY-MM-DD-three-day.json` using the packet window-end date.
+6. Render the standalone HTML report:
+
+   ```powershell
+   python .\render_creator_analysis_report.py --packet <packet-path> --analysis <report-data-json> --output outputs\creator-analysis\reports\three-day\YYYY-MM-DD-three-day.html
+   ```
+
+7. Validate HTML structure and coverage:
 
    ```powershell
    python .\prepare_creator_analysis.py validate-report --packet <packet-path> --report <report-path>
@@ -38,19 +44,16 @@ Read `CREATOR_ANALYSIS.md` completely before starting. It is the shared data, pr
 
 ## Three-Day Report Contract
 
-Use these sections:
+Use these section IDs and titles in the structured report data:
 
-- `数据范围与完整性`
-- `三日样本概览`
-- `三日热点簇`
-- `跨博主与跨平台扩散`
-- `升温、消退与孤立信号`
-- `共识与分歧`
-- `当前热度辅助信号`
-- `等待周报验证的判断`
-- `样本清单`
+- `topic-clusters` — `三日热点簇`
+- `spread` — `跨博主与跨平台扩散`
+- `momentum` — `升温、消退与孤立信号`
+- `consensus-divergence` — `共识与分歧`
+- `heat-signals` — `当前热度辅助信号`
+- `weekly-watch` — `等待周报验证的判断`
 
-Include every `video_record_id` in `样本清单`, with creator, platform, title, publish time, source link, transcript path, and profile path.
+Do not hand-author the final HTML. The renderer adds data range, sample overview, complete sample ledger, source links, transcript/profile paths, filters, charts, and interactions from the packet. Keep all human analysis in the structured JSON and cite supporting `video_record_id` values for each finding.
 
 Do not equate repeated wording from one creator with cross-creator spread. A spread claim must name at least two supporting videos and their creators. Distinguish recurrence across days from multiple videos published on the same day. Mark a one-off topic as isolated rather than inflating it into a hotspot.
 
@@ -58,4 +61,4 @@ Metrics remain single capture-time snapshots. Use them only as current-heat cont
 
 ## Final Reply
 
-Report the exact window, video/creator counts, profile created/reused counts, report path, packet path, and concrete limitations. If the window has no videos, write and validate a zero-sample report instead of widening the window.
+Report the exact window, video/creator counts, profile created/reused counts, report-data JSON path, final HTML path, packet path, and concrete limitations. If the window has no videos, write, render, and validate a zero-sample HTML report instead of widening the window.

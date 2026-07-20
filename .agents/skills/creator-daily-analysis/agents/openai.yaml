@@ -1,4 +1,4 @@
 interface:
   display_name: "每日内容热点分析"
-  short_description: "分析当天全部新增视频，识别实时话题、新观点、首发者和异常内容信号"
-  default_prompt: "使用 $creator-daily-analysis 分析当天新增视频并生成可追溯的每日热点报告。"
+  short_description: "分析当天全部新增视频，生成可追溯的交互式HTML热点报告"
+  default_prompt: "使用 $creator-daily-analysis 分析当天新增视频并生成可追溯的独立 HTML 热点报告。"

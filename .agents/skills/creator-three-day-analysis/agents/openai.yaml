@@ -1,4 +1,4 @@
 interface:
   display_name: "三日内容热点分析"
-  short_description: "分析近三天全部视频，确认话题扩散、跨博主跟进、升温或消退"
-  default_prompt: "使用 $creator-three-day-analysis 分析近三天视频并生成热点扩散报告。"
+  short_description: "分析近三天全部视频，生成话题扩散和升温HTML报告"
+  default_prompt: "使用 $creator-three-day-analysis 分析近三天视频并生成话题扩散 HTML 报告。"

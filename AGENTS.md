@@ -15,3 +15,4 @@
 - 内容分析层以 `CREATOR_ANALYSIS.md` 为唯一契约，使用一个视频级内容画像库和每日、三日、每周三个独立窗口；三个窗口必须读取范围内全部纯净口播稿，不得用 `内容摘要` 或 `关键要点` 代替正文。
 - 内容分析的 Codex 自动化只允许调用对应的项目内 skill：`creator-daily-analysis`、`creator-three-day-analysis`、`creator-weekly-analysis`。分析前必须由 `prepare_creator_analysis.py` 验证当天最新同步、口播稿文件和 SHA；失败时直接停止，不得静默漏样本或使用旧同步兜底。
 - 当前指标只有采集时刻快照时，只能作为当前热度辅助信号；不得声称上涨、下降、T+3 或 T+7，也不得把观察年龄不同的绝对指标直接用于内容优劣排名。
+- 每日、三日、每周分析的最终人类阅读产物必须是 `render_creator_analysis_report.py` 生成的独立离线 HTML；AI 只写 `creator-analysis-report/v1` 结构化报告 JSON，不得在 skill 中临时手写不同模板或退回 Markdown 报告。
