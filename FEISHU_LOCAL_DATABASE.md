@@ -159,14 +159,26 @@ python .\sync_feishu_transcript_docs_to_local.py --force
 
 `run_feishu_local_sync.py` 还会检查两个子程序的退出码和本次新 manifest 的 `status`。任一阶段失败都不会运行下一阶段，并生成状态为 `failed` 的 `*-feishu-local-pipeline.json`。整条管线有跨平台进程锁，拒绝重叠执行。
 
-## 生成内容情报看板
+## 内容分析层
+
+每日、三日、每周内容分析以 `CREATOR_ANALYSIS.md` 为唯一契约。三个 Codex 任务共用 `prepare_creator_analysis.py` 生成的确定性输入包和按口播稿 SHA 缓存的视频级内容画像，但分别调用项目内 `creator-daily-analysis`、`creator-three-day-analysis`、`creator-weekly-analysis` skill。分析只读本地镜像，不向 SQLite 视图或飞书写回。
+
+```powershell
+python .\prepare_creator_analysis.py prepare --window daily
+python .\prepare_creator_analysis.py prepare --window three-day
+python .\prepare_creator_analysis.py prepare --window weekly
+```
+
+准备程序以当天最新成功的 `*-feishu-local-pipeline.json` 为数据截止点，验证窗口内每条视频都存在 `readable_transcript/v1` 纯净口播稿且本地 SHA 正确。任何样本不完整都返回非零状态，不允许分析任务静默漏掉。
+
+## 旧内容情报看板
 
 `generate_creator_insight_dashboard.py` 只读查询本地 SQLite 的 `videos_readable`、
 `creators_readable`、`video_comments_readable` 和 `video_metric_snapshots_readable`，
 将最近 7 天的视频归纳为选题共振、可执行动作、数据表现、观众信号和值得带走的观点/工具。
 它不会读取半成品的 `内容作品`，也不会读取 `爬取任务日志`。
 
-**这是独立的展示/分析工具，不属于飞书本地同步管线，当前 Codex 同步自动化不得调用它。** 如需使用只能人工按需执行；未明确新的分析契约前，不创建新的分析自动化。
+**这是旧的独立展示工具，不属于飞书本地同步管线，也不是当前每日/三日/每周分析入口。** 如需使用只能人工按需执行；任何 Codex 同步或分析自动化都不得调用它。
 
 ```powershell
 # 使用数据库中最新一条视频的发布日期作为窗口终点

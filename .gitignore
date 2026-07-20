@@ -26,6 +26,7 @@ bilibili-download-test/
 
 # Generated private analysis artifacts (contain creator data and local paths)
 outputs/creator-insight-dashboard.html
+outputs/creator-analysis/
 
 # OS/editor noise
 .DS_Store

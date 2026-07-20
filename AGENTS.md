@@ -12,3 +12,6 @@
 - 飞书本地镜像同步必须先完成全部远程读取，再在单个 SQLite 事务中更新五张本地表和游标；任一表读取或本地事务失败都必须返回非零状态并写失败 manifest，不得推进部分游标。
 - 飞书本地每日同步的唯一程序入口是 `python .\run_feishu_local_sync.py`：只依次执行 Base 增量同步和纯净口播稿同步，任一阶段失败立即停止并写 `*-feishu-local-pipeline.json`。Codex 自动化只允许调用该固定程序；不得把 HTML 看板、内容分析或其他下载流程塞进同步任务。
 - 本地 SQLite 的查询契约以 `FEISHU_LOCAL_DATABASE.md` 为准。AI/分析任务优先查询 `*_readable` 只读视图；只有当视图未暴露某个新字段时，才直接读原始表的 `fields_json`。视图是派生层，不得向视图写入数据。
+- 内容分析层以 `CREATOR_ANALYSIS.md` 为唯一契约，使用一个视频级内容画像库和每日、三日、每周三个独立窗口；三个窗口必须读取范围内全部纯净口播稿，不得用 `内容摘要` 或 `关键要点` 代替正文。
+- 内容分析的 Codex 自动化只允许调用对应的项目内 skill：`creator-daily-analysis`、`creator-three-day-analysis`、`creator-weekly-analysis`。分析前必须由 `prepare_creator_analysis.py` 验证当天最新同步、口播稿文件和 SHA；失败时直接停止，不得静默漏样本或使用旧同步兜底。
+- 当前指标只有采集时刻快照时，只能作为当前热度辅助信号；不得声称上涨、下降、T+3 或 T+7，也不得把观察年龄不同的绝对指标直接用于内容优劣排名。

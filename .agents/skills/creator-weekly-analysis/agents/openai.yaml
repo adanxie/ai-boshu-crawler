@@ -1,0 +1,4 @@
+interface:
+  display_name: "每周内容趋势分析"
+  short_description: "分析近七天全部视频，归纳稳定趋势、共识分歧、内容饱和与机会"
+  default_prompt: "使用 $creator-weekly-analysis 分析近七天视频并生成周度趋势报告。"
