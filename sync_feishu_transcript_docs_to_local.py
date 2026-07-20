@@ -15,6 +15,7 @@ from pathlib import Path
 from typing import Any, Callable
 from urllib.parse import urlparse
 
+from durable_progress import emit_durable
 from sync_feishu_base_to_local import (
     CONFIG_PATH,
     DEFAULT_DB_PATH,
@@ -30,6 +31,7 @@ from sync_feishu_base_to_local import (
 )
 
 DEFAULT_OUTPUT_ROOT = ROOT / "downloads" / "feishu-docs"
+PROGRESS_LOG_PATH = ROOT / "downloads" / "logs" / "feishu-transcript-mirror.log"
 CONTENT_SCOPE = "readable_transcript"
 EXTRACTOR_VERSION = 1
 FETCH_MIN_INTERVAL_SECONDS = 0.75
@@ -202,11 +204,11 @@ def run_docs_fetch(
             error = retryable_error(parse_error_envelope(result.stderr.strip()))
         if error and attempt < len(FETCH_RETRY_DELAYS_SECONDS):
             delay = FETCH_RETRY_DELAYS_SECONDS[attempt]
-            print(
+            emit_durable(
                 "[transcript-mirror] Feishu fetch retryable error "
                 f"{error.get('code') or error.get('subtype') or error.get('type')}; "
                 f"retry {attempt + 1}/{len(FETCH_RETRY_DELAYS_SECONDS)} in {delay}s",
-                flush=True,
+                log_path=PROGRESS_LOG_PATH,
             )
             time.sleep(delay)
             continue
@@ -646,8 +648,9 @@ def sync_mirrors(
     output_root: Path,
     force: bool = False,
     fetcher: DocumentFetcher = run_docs_fetch,
+    result_sink: list[MirrorResult] | None = None,
 ) -> list[MirrorResult]:
-    results: list[MirrorResult] = []
+    results = result_sink if result_sink is not None else []
     total = len(candidates)
     for index, candidate in enumerate(candidates, start=1):
         try:
@@ -662,10 +665,10 @@ def sync_mirrors(
         except Exception as exc:  # Keep previous good mirror and continue the batch.
             result = mark_error(connection, candidate, exc, now_str())
         results.append(result)
-        print(
+        emit_durable(
             f"[transcript-mirror] {index}/{total} "
             f"{candidate.video_record_id} {result.status}",
-            flush=True,
+            log_path=PROGRESS_LOG_PATH,
         )
     return results
 
@@ -728,12 +731,13 @@ def main() -> int:
                 record_ids=args.record_id,
                 max_records=args.max_records,
             )
-            results = sync_mirrors(
+            sync_mirrors(
                 connection,
                 candidates,
                 profile=profile,
                 output_root=args.output_root,
                 force=args.force,
+                result_sink=results,
             )
             if not args.record_id and args.max_records is None:
                 orphaned = mark_orphaned(connection, now_str())
@@ -764,7 +768,7 @@ def main() -> int:
     try:
         write_json_atomic(manifest_path, manifest)
     except Exception as exc:
-        print(
+        emit_durable(
             json.dumps(
                 {
                     "manifest": str(manifest_path),
@@ -772,7 +776,8 @@ def main() -> int:
                 },
                 ensure_ascii=False,
                 indent=2,
-            )
+            ),
+            log_path=PROGRESS_LOG_PATH,
         )
         return 1
     summary = {
@@ -782,7 +787,10 @@ def main() -> int:
         "orphaned": orphaned,
         "fatal_error": fatal_error,
     }
-    print(json.dumps(summary, ensure_ascii=False, indent=2))
+    emit_durable(
+        json.dumps(summary, ensure_ascii=False, indent=2),
+        log_path=PROGRESS_LOG_PATH,
+    )
     return 1 if fatal_error or counts["error"] else 0
 
 

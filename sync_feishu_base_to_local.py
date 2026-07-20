@@ -13,10 +13,13 @@ from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Any, Callable
 
+from durable_progress import emit_durable
+
 ROOT = Path(__file__).resolve().parent
 CONFIG_PATH = ROOT / "feishu-base-config.json"
 DEFAULT_DB_PATH = ROOT / "downloads" / "feishu-base" / "feishu-base.sqlite3"
 MANIFEST_ROOT = ROOT / "downloads" / "manifests"
+PROGRESS_LOG_PATH = ROOT / "downloads" / "logs" / "feishu-base-sync.log"
 MODIFIED_FIELD = "最后修改时间"
 TIME_FORMAT = "%Y-%m-%d %H:%M:%S"
 
@@ -781,7 +784,14 @@ def main() -> int:
                 ),
             )
         write_json_atomic(manifest_path, manifest)
-        print(json.dumps({"manifest": str(manifest_path), "summary": summary}, ensure_ascii=False, indent=2))
+        emit_durable(
+            json.dumps(
+                {"manifest": str(manifest_path), "summary": summary},
+                ensure_ascii=False,
+                indent=2,
+            ),
+            log_path=PROGRESS_LOG_PATH,
+        )
         return 0
     except Exception as exc:
         manifest.update(
@@ -793,7 +803,11 @@ def main() -> int:
             }
         )
         write_json_atomic(manifest_path, manifest)
-        print(json.dumps(manifest, ensure_ascii=False, indent=2), file=sys.stderr)
+        emit_durable(
+            json.dumps(manifest, ensure_ascii=False, indent=2),
+            log_path=PROGRESS_LOG_PATH,
+            stream=sys.stderr,
+        )
         return 1
     finally:
         if connection is not None:

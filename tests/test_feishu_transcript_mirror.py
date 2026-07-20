@@ -429,6 +429,41 @@ class FeishuTranscriptMirrorTests(unittest.TestCase):
             self.assertEqual(row["document_url"], "不是文档链接")
             connection.close()
 
+    def test_result_sink_keeps_completed_work_if_progress_reporting_raises(self):
+        with tempfile.TemporaryDirectory() as temp_dir:
+            root = Path(temp_dir)
+            connection = self.make_database(root)
+            candidate = doc_sync.load_candidates(connection)[0]
+            results = []
+
+            def fetch(profile, url, *, scope, revision_id=None):
+                return doc_sync.FetchedDocument(
+                    "doc_token_1", 3, self.full_document("已完成正文")
+                )
+
+            with mock.patch.object(
+                doc_sync,
+                "emit_durable",
+                side_effect=OSError(22, "Invalid argument"),
+            ):
+                with self.assertRaises(OSError):
+                    doc_sync.sync_mirrors(
+                        connection,
+                        [candidate],
+                        profile="default",
+                        output_root=root / "docs",
+                        fetcher=fetch,
+                        result_sink=results,
+                    )
+
+            self.assertEqual(len(results), 1)
+            self.assertEqual(results[0].status, "mirrored")
+            row = connection.execute(
+                "SELECT * FROM video_transcript_mirrors"
+            ).fetchone()
+            self.assertEqual(row["sync_status"], "ok")
+            connection.close()
+
     def test_process_lock_rejects_overlapping_runs(self):
         with tempfile.TemporaryDirectory() as temp_dir:
             root = Path(temp_dir)

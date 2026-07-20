@@ -10,6 +10,7 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any, Callable
 
+from durable_progress import emit_durable
 from sync_feishu_base_to_local import (
     MANIFEST_ROOT,
     ROOT,
@@ -20,6 +21,7 @@ from sync_feishu_base_to_local import (
 
 PIPELINE_LOCK_PATH = ROOT / "downloads" / "feishu-base" / ".local-sync-pipeline.lock"
 PIPELINE_MANIFEST_SUFFIX = "-feishu-local-pipeline.json"
+PIPELINE_LOG_PATH = ROOT / "downloads" / "logs" / "feishu-local-pipeline.log"
 
 
 @dataclass(frozen=True)
@@ -122,7 +124,10 @@ def run_stage(
         )
     before = manifest_snapshot(manifest_root, stage.manifest_pattern)
     command = [sys.executable, str(stage.script_path)]
-    print(f"[feishu-local-pipeline] starting {stage.name}", flush=True)
+    emit_durable(
+        f"[feishu-local-pipeline] starting {stage.name}",
+        log_path=PIPELINE_LOG_PATH,
+    )
     try:
         completed = runner(command, cwd=root)
     except Exception as exc:
@@ -164,9 +169,9 @@ def run_stage(
         summary=stage_summary(stage, payload),
         error="; ".join(error_parts),
     )
-    print(
+    emit_durable(
         f"[feishu-local-pipeline] finished {stage.name} status={result.status}",
-        flush=True,
+        log_path=PIPELINE_LOG_PATH,
     )
     return result
 
@@ -251,7 +256,7 @@ def run_pipeline(
     try:
         write_json_atomic(manifest_path, manifest)
     except Exception as exc:
-        print(
+        emit_durable(
             json.dumps(
                 {
                     "status": "failed",
@@ -259,10 +264,11 @@ def run_pipeline(
                 },
                 ensure_ascii=False,
                 indent=2,
-            )
+            ),
+            log_path=PIPELINE_LOG_PATH,
         )
         return 1
-    print(
+    emit_durable(
         json.dumps(
             {
                 "status": manifest["status"],
@@ -281,7 +287,7 @@ def run_pipeline(
             ensure_ascii=False,
             indent=2,
         ),
-        flush=True,
+        log_path=PIPELINE_LOG_PATH,
     )
     return 0 if success else 1
 
