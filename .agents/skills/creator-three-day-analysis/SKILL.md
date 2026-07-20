@@ -1,6 +1,6 @@
 ---
 name: creator-three-day-analysis
-description: Analyze every tracked creator video published in the latest three-local-day window after the newest successful Feishu local sync, using complete readable transcripts, reusable video profiles, current metric snapshots, and representative comments, then write structured analysis JSON and render a standalone HTML report that confirms topic spread, cross-creator follow-up, heating, fading, or isolated signals. Use for 三日分析, 近三天热点, 话题扩散, or the scheduled every-three-days 18:30 analysis in the AI博主爬取 project.
+description: Analyze every tracked creator video published in the rolling 72-hour window ending at the newest successful Feishu local sync, using complete readable transcripts, reusable video profiles, current metric snapshots, and representative comments, then write structured analysis JSON and render a standalone HTML report that confirms topic spread, cross-creator follow-up, heating, fading, or isolated signals. Use for 三日分析, 近三天热点, 话题扩散, or the scheduled every-three-days 18:30 analysis in the AI博主爬取 project.
 ---
 
 # Creator Three-Day Analysis

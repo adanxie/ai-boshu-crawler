@@ -82,9 +82,10 @@ class CreatorAnalysisHtmlReportTests(unittest.TestCase):
                 "key": "weekly",
                 "label": "每周",
                 "days": 7,
-                "start": "2026-07-14 00:00:00",
+                "duration_hours": 168,
+                "start": "2026-07-13 17:05:00",
                 "end": "2026-07-20 17:05:00",
-                "semantics": "以最新成功同步截止时间为终点的本地自然日窗口",
+                "semantics": "以最新成功同步截止时间为终点的滚动 168 小时窗口",
             },
             "source": {
                 "sync_pipeline_manifest": "E:/manifests/sync.json",

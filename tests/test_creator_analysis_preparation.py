@@ -119,7 +119,7 @@ class CreatorAnalysisPreparationTests(unittest.TestCase):
                     "窗口外视频",
                     "https://example.com/old",
                     "creator-1",
-                    "2026-07-17 23:59:59",
+                    "2026-07-13 17:04:59",
                     120,
                 ),
             ],
@@ -232,7 +232,7 @@ class CreatorAnalysisPreparationTests(unittest.TestCase):
         os.utime(path, (mtime, mtime))
         return path
 
-    def test_three_day_window_uses_calendar_days_and_latest_metric(self) -> None:
+    def test_three_day_window_uses_rolling_hours_and_latest_metric(self) -> None:
         packet = analysis.collect_window_data(
             self.paths,
             "three-day",
@@ -242,7 +242,11 @@ class CreatorAnalysisPreparationTests(unittest.TestCase):
         )
 
         self.assertEqual(packet["status"], "ready")
-        self.assertEqual(packet["window"]["start"], "2026-07-18 00:00:00")
+        self.assertEqual(packet["window"]["start"], "2026-07-17 17:05:00")
+        self.assertEqual(
+            packet["window"]["semantics"],
+            "以最新成功同步截止时间为终点的滚动 72 小时窗口",
+        )
         self.assertEqual(packet["summary"]["videos"], 1)
         video = packet["videos"][0]
         self.assertEqual(video["video_record_id"], "video-new")
@@ -250,6 +254,25 @@ class CreatorAnalysisPreparationTests(unittest.TestCase):
         self.assertEqual(
             video["representative_comments"][0]["comment_text"], "高价值评论"
         )
+
+    def test_all_windows_roll_back_exact_duration_from_sync_end(self) -> None:
+        expected_starts = {
+            "daily": "2026-07-19 17:05:00",
+            "three-day": "2026-07-17 17:05:00",
+            "weekly": "2026-07-13 17:05:00",
+        }
+
+        for window, expected_start in expected_starts.items():
+            with self.subTest(window=window):
+                packet = analysis.collect_window_data(
+                    self.paths,
+                    window,
+                    allow_stale_sync=True,
+                    now=datetime(2026, 7, 20, 18, 30),
+                )
+                self.assertEqual(packet["status"], "ready")
+                self.assertEqual(packet["window"]["start"], expected_start)
+                self.assertEqual(packet["window"]["end"], "2026-07-20 17:05:00")
 
     def test_latest_failed_pipeline_manifest_is_not_bypassed(self) -> None:
         failed_manifest = self._write_manifest("failed", mtime=2_000)

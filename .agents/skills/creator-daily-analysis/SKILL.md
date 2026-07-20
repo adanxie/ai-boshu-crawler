@@ -1,6 +1,6 @@
 ---
 name: creator-daily-analysis
-description: Analyze every tracked creator video published in the current local-day window after the latest successful Feishu local sync, using the complete mirrored readable transcript plus current metrics and representative comments, then write structured analysis JSON and render a traceable standalone HTML daily real-time signal report. Use for 每日分析, 今日热点, 今天博主讲了什么, 实时内容信号, or the scheduled 18:00 creator analysis in the AI博主爬取 project.
+description: Analyze every tracked creator video published in the rolling 24-hour window ending at the latest successful Feishu local sync, using the complete mirrored readable transcript plus current metrics and representative comments, then write structured analysis JSON and render a traceable standalone HTML daily real-time signal report. Use for 每日分析, 今日热点, 今天博主讲了什么, 实时内容信号, or the scheduled 18:00 creator analysis in the AI博主爬取 project.
 ---
 
 # Creator Daily Analysis

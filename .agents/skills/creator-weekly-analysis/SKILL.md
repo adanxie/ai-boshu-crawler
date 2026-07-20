@@ -1,6 +1,6 @@
 ---
 name: creator-weekly-analysis
-description: Analyze every tracked creator video published in the latest seven-local-day window after the newest successful Feishu local sync, using complete readable transcripts, reusable video profiles, current metric snapshots, and representative comments, then write structured analysis JSON and render a standalone HTML report that identifies stable trends, consensus, divergence, saturation, audience needs, and content opportunities. Use for 每周分析, 近一周趋势, 周度内容洞察, 周报, or the scheduled Sunday 19:00 analysis in the AI博主爬取 project.
+description: Analyze every tracked creator video published in the rolling 168-hour window ending at the newest successful Feishu local sync, using complete readable transcripts, reusable video profiles, current metric snapshots, and representative comments, then write structured analysis JSON and render a standalone HTML report that identifies stable trends, consensus, divergence, saturation, audience needs, and content opportunities. Use for 每周分析, 近一周趋势, 周度内容洞察, 周报, or the scheduled Sunday 19:00 analysis in the AI博主爬取 project.
 ---
 
 # Creator Weekly Analysis

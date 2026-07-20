@@ -6,15 +6,15 @@ import json
 import sqlite3
 import sys
 from dataclasses import dataclass
-from datetime import datetime, time, timedelta
+from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Any
 
 
 WINDOWS = {
-    "daily": {"days": 1, "label": "每日"},
-    "three-day": {"days": 3, "label": "三日"},
-    "weekly": {"days": 7, "label": "每周"},
+    "daily": {"duration_hours": 24, "label": "每日"},
+    "three-day": {"duration_hours": 72, "label": "三日"},
+    "weekly": {"duration_hours": 168, "label": "每周"},
 }
 PACKET_SCHEMA = "creator-analysis-input/v1"
 PROFILE_SCHEMA = "creator-video-profile/v1"
@@ -203,10 +203,8 @@ def collect_window_data(
                 f"max_age_minutes={max_sync_age_minutes}, manifest={manifest_path}"
             )
 
-    days = int(WINDOWS[window]["days"])
-    window_start = datetime.combine(
-        sync_ended_at.date() - timedelta(days=days - 1), time.min
-    )
+    duration_hours = int(WINDOWS[window]["duration_hours"])
+    window_start = sync_ended_at - timedelta(hours=duration_hours)
     window_end = sync_ended_at
 
     connection = open_read_only_database(paths.database)
@@ -399,10 +397,13 @@ def collect_window_data(
         "window": {
             "key": window,
             "label": WINDOWS[window]["label"],
-            "days": days,
+            "days": duration_hours // 24,
+            "duration_hours": duration_hours,
             "start": window_start.strftime("%Y-%m-%d %H:%M:%S"),
             "end": window_end.strftime("%Y-%m-%d %H:%M:%S"),
-            "semantics": "以最新成功同步截止时间为终点的本地自然日窗口",
+            "semantics": (
+                f"以最新成功同步截止时间为终点的滚动 {duration_hours} 小时窗口"
+            ),
         },
         "source": {
             "database": str(paths.database),
