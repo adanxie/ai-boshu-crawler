@@ -10,6 +10,10 @@ from pathlib import Path
 
 import download_bili_following_latest as bili
 import platform_schema as ps
+from sync_feishu_transcript_docs_to_local import (
+    extract_readable_transcript_markdown,
+    run_docs_fetch,
+)
 
 
 if hasattr(sys.stdout, "reconfigure"):
@@ -21,6 +25,8 @@ ROOT = Path(__file__).resolve().parent
 MANIFEST_ROOT = ROOT / "downloads" / "manifests"
 TRANSCRIPT_FIELD = "视频口播稿"
 DEFAULT_PARENT_TOKEN = "SvqkwYpPxinVVgk5LPtcRqxnnke"
+DOC_VERIFY_ATTEMPTS = 4
+DOC_VERIFY_DELAY_SECONDS = 2.0
 
 TRANSCRIPT_FIELD_SPEC = {
     "type": "text",
@@ -535,6 +541,60 @@ def run_docs_update_overwrite(config, doc_url, xml_content, *, dry_run=False, at
         content_path.unlink(missing_ok=True)
 
 
+def verify_published_transcript_doc(
+    config,
+    doc_url,
+    expected_title,
+    *,
+    expected_document_id=None,
+    attempts=DOC_VERIFY_ATTEMPTS,
+    base_delay=DOC_VERIFY_DELAY_SECONDS,
+):
+    profile = str(config.get("profile") or "").strip()
+    if not profile:
+        raise RuntimeError("Missing lark-cli profile for transcript document verification")
+    last_error = None
+    for attempt in range(max(1, attempts)):
+        try:
+            document = run_docs_fetch(profile, doc_url, scope="full")
+            if expected_document_id and document.document_id != expected_document_id:
+                raise RuntimeError(
+                    "Feishu document identity mismatch after publish: "
+                    f"expected {expected_document_id}, got {document.document_id}"
+                )
+            title_match = re.search(
+                r"^<title>(.*?)</title>\s*$",
+                document.content,
+                flags=re.MULTILINE,
+            )
+            actual_title = html.unescape(title_match.group(1)).strip() if title_match else ""
+            if actual_title != expected_title:
+                raise RuntimeError(
+                    "Feishu document title mismatch after publish: "
+                    f"expected {expected_title!r}, got {actual_title!r}"
+                )
+            extract_readable_transcript_markdown(document.content)
+            return {
+                "document_id": document.document_id,
+                "revision_id": document.revision_id,
+            }
+        except Exception as exc:
+            last_error = exc
+            if attempt >= attempts - 1:
+                break
+            delay = retry_delay(base_delay, attempt)
+            print(
+                "[warn] transcript document read-back verification failed, "
+                f"retrying in {delay:.1f}s ({attempt + 1}/{attempts}): {exc}",
+                file=sys.stderr,
+            )
+            time.sleep(delay)
+    raise RuntimeError(
+        "Feishu transcript document failed read-back verification after "
+        f"{max(1, attempts)} attempt(s): {last_error}"
+    ) from last_error
+
+
 def update_video_doc_url(config, record_id, doc_url, *, attempts=6, base_delay=20.0):
     tmp_dir = ROOT / ".tmp-lark"
     tmp_dir.mkdir(exist_ok=True)
@@ -697,7 +757,18 @@ def process_row(config, row, creators_by_record_id, curations, args):
             attempts=args.retry_attempts,
             base_delay=args.retry_delay_seconds,
         )
-        return {"status": "updated", "doc_url": existing_url, **preview}
+        verification = verify_published_transcript_doc(
+            config,
+            existing_url,
+            preview["doc_title"],
+        )
+        return {
+            "status": "updated",
+            "doc_url": existing_url,
+            "verified_document_id": verification["document_id"],
+            "verified_revision_id": verification["revision_id"],
+            **preview,
+        }
 
     if args.dry_run:
         return {"status": "created" if not existing_url else "updated", "dry_run": True, **preview}
@@ -714,12 +785,20 @@ def process_row(config, row, creators_by_record_id, curations, args):
     doc_url = document.get("url")
     if not doc_url:
         raise RuntimeError(f"docs +create returned no document url: {json.dumps(data, ensure_ascii=False)[:2000]}")
+    verification = verify_published_transcript_doc(
+        config,
+        doc_url,
+        preview["doc_title"],
+        expected_document_id=document.get("document_id"),
+    )
     update_video_doc_url(config, record_id, doc_url, attempts=args.retry_attempts, base_delay=args.retry_delay_seconds)
     return {
         "status": "created",
         **preview,
         "doc_url": doc_url,
         "document_id": document.get("document_id"),
+        "verified_document_id": verification["document_id"],
+        "verified_revision_id": verification["revision_id"],
     }
 
 
