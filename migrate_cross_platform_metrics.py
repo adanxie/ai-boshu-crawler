@@ -117,7 +117,7 @@ def persist_local_config(config: dict[str, Any], content_table_id: str) -> None:
     checkpoint = config.setdefault("metric_checkpoints", {})
     enabled_from = datetime.now().replace(hour=0, minute=0, second=0, microsecond=0)
     checkpoint.setdefault("enabled_from", enabled_from.strftime("%Y-%m-%d %H:%M:%S"))
-    checkpoint.setdefault("max_lag_hours", 6)
+    checkpoint.setdefault("max_lag_hours", model.DEFAULT_CHECKPOINT_MAX_LAG_HOURS)
     write_json_atomic(CONFIG_PATH, config)
 
 

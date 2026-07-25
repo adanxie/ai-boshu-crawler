@@ -294,7 +294,11 @@ def run(args: argparse.Namespace) -> tuple[Path, dict[str, Any]]:
         checkpoints = args.checkpoint or [model.CHECKPOINT_T3, model.CHECKPOINT_T7]
         enabled_from = configured_enabled_from(config, args.enabled_from)
         configured_lag = (config.get("metric_checkpoints") or {}).get("max_lag_hours")
-        max_lag_hours = args.max_lag_hours if args.max_lag_hours is not None else float(configured_lag or 6)
+        max_lag_hours = (
+            args.max_lag_hours
+            if args.max_lag_hours is not None
+            else float(configured_lag or model.DEFAULT_CHECKPOINT_MAX_LAG_HOURS)
+        )
         candidates, ignored = build_scheduled_candidates(
             videos,
             existing_keys,

@@ -39,6 +39,6 @@
   },
   "metric_checkpoints": {
     "enabled_from": "2026-01-01 00:00:00",
-    "max_lag_hours": 6
+    "max_lag_hours": 26
   }
 }

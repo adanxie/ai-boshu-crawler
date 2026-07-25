@@ -224,6 +224,35 @@ class CheckpointSelectionTests(unittest.TestCase):
         self.assertEqual(candidates, [])
         self.assertEqual(ignored["overdue"], 1)
 
+    def test_daily_window_includes_targets_due_during_previous_day(self):
+        published = datetime(2026, 7, 21, 21, 0)
+        video = publication("video_1", ps.PLATFORM_DOUYIN, "测试视频", published)
+        candidates, ignored = refresh.build_scheduled_candidates(
+            [video],
+            set(),
+            checkpoints=[model.CHECKPOINT_T3],
+            now=datetime(2026, 7, 25, 20, 0),
+            enabled_from=datetime(2026, 7, 12, 0, 0),
+            max_lag_hours=model.DEFAULT_CHECKPOINT_MAX_LAG_HOURS,
+        )
+        self.assertEqual(len(candidates), 1)
+        self.assertEqual(candidates[0]["target_at"], datetime(2026, 7, 24, 21, 0))
+        self.assertEqual(ignored["overdue"], 0)
+
+    def test_daily_window_rejects_targets_older_than_scheduler_grace(self):
+        published = datetime(2026, 7, 21, 17, 0)
+        video = publication("video_1", ps.PLATFORM_DOUYIN, "测试视频", published)
+        candidates, ignored = refresh.build_scheduled_candidates(
+            [video],
+            set(),
+            checkpoints=[model.CHECKPOINT_T3],
+            now=datetime(2026, 7, 25, 20, 0),
+            enabled_from=datetime(2026, 7, 12, 0, 0),
+            max_lag_hours=model.DEFAULT_CHECKPOINT_MAX_LAG_HOURS,
+        )
+        self.assertEqual(candidates, [])
+        self.assertEqual(ignored["overdue"], 1)
+
 
 class MetadataOnlySyncTests(unittest.TestCase):
     def test_postprocess_skips_metrics_only_row_without_media(self):
