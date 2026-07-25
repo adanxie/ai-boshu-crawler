@@ -93,6 +93,52 @@ def collect_douyin(video: dict[str, Any]) -> dict[str, Any]:
     return {"platform_video_id": aweme_id, "source": "douyin-detail-dom", "metrics": metrics}
 
 
+def collect_youtube(video: dict[str, Any]) -> dict[str, Any]:
+    video_id = model.cell_text(video.get("平台视频ID"))
+    if not video_id:
+        match = re.search(r"(?:youtu\.be/|youtube\.com/watch\?v=)([0-9A-Za-z_-]{11})", plain_url(video.get("视频链接")))
+        video_id = match.group(1) if match else ""
+    if not re.fullmatch(r"[0-9A-Za-z_-]{11}", video_id):
+        raise RuntimeError("YouTube publication has no valid video ID")
+    result = subprocess.run(
+        [
+            "yt-dlp",
+            "--no-update",
+            "--js-runtimes",
+            "node",
+            "--no-playlist",
+            "--skip-download",
+            "--dump-single-json",
+            f"https://www.youtube.com/watch?v={video_id}",
+        ],
+        cwd=ROOT,
+        text=True,
+        encoding="utf-8",
+        errors="replace",
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        timeout=180,
+    )
+    if result.returncode != 0:
+        raise RuntimeError(
+            "YouTube yt-dlp metadata failed: "
+            + (result.stderr or result.stdout)[-2000:]
+        )
+    try:
+        payload = json.loads(result.stdout)
+    except json.JSONDecodeError as exc:
+        raise RuntimeError(f"YouTube yt-dlp returned invalid JSON: {exc}") from exc
+    metrics = {
+        "播放量": model.compact_number_to_int(payload.get("view_count")),
+        "点赞量": model.compact_number_to_int(payload.get("like_count")),
+        "评论数": model.compact_number_to_int(payload.get("comment_count")),
+        "粉丝数快照": model.compact_number_to_int(payload.get("channel_follower_count")),
+    }
+    if all(value is None for value in metrics.values()):
+        raise RuntimeError(f"YouTube metadata returned no metrics for {video_id}")
+    return {"platform_video_id": video_id, "source": "youtube-ytdlp", "metrics": metrics}
+
+
 def _load_xhs_cdp_page():
     if not XHS_HOME_SCRIPT_DIR.joinpath("cdp_page.py").is_file():
         raise FileNotFoundError(f"Xiaohongshu CDP helper not found: {XHS_HOME_SCRIPT_DIR}")
@@ -246,4 +292,6 @@ def collect(video: dict[str, Any], creator: dict[str, Any] | None = None) -> dic
         return collect_douyin(video)
     if platform == ps.PLATFORM_XIAOHONGSHU:
         return collect_xiaohongshu(video, creator)
+    if platform == ps.PLATFORM_YOUTUBE:
+        return collect_youtube(video)
     raise RuntimeError(f"Unsupported platform: {platform!r}")

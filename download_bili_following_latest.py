@@ -151,6 +151,7 @@ def ensure_video_fields(config):
                 {"name": "B站", "hue": "Blue"},
                 {"name": "抖音", "hue": "Orange"},
                 {"name": "小红书", "hue": "Carmine"},
+                {"name": "YouTube", "hue": "Red"},
             ],
         },
         "平台视频ID": {"type": "text", "name": "平台视频ID"},
@@ -968,7 +969,13 @@ def batch_create_video_records(config, rows):
     return created_ids
 
 
-def batch_create_metric_snapshots(config, items):
+def batch_create_metric_snapshots(
+    config,
+    items,
+    *,
+    platform=ps.PLATFORM_BILI,
+    default_data_source="bilibili-download-metadata",
+):
     if not items:
         return []
     table_id = config["tables"]["video_metric_snapshots"]["table_id"]
@@ -1015,15 +1022,18 @@ def batch_create_metric_snapshots(config, items):
             "评论数": metrics.get("评论数"),
             "弹幕数": metrics.get("弹幕数"),
             "粉丝数快照": metrics.get("粉丝数快照"),
-            "备注": f"平台视频ID={item.get('bvid')}; {metrics.get('备注') or ''}; local={item.get('metrics_path')}",
+            "备注": (
+                f"平台视频ID={item.get('platform_video_id') or item.get('bvid')}; "
+                f"{metrics.get('备注') or ''}; local={item.get('metrics_path')}"
+            ),
             cross_model.CHECKPOINT_FIELD: checkpoint,
             cross_model.SNAPSHOT_KEY_FIELD: item.get("snapshot_key")
             or cross_model.snapshot_unique_key(item["video_record_id"], checkpoint),
             cross_model.TARGET_SNAPSHOT_TIME_FIELD: item.get("target_snapshot_time"),
             cross_model.PUBLISH_AGE_HOURS_FIELD: item.get("publish_age_hours"),
             cross_model.CAPTURE_LAG_MINUTES_FIELD: item.get("capture_lag_minutes"),
-            "平台": ps.PLATFORM_BILI,
-            cross_model.DATA_SOURCE_FIELD: item.get("data_source") or "bilibili-download-metadata",
+            "平台": platform,
+            cross_model.DATA_SOURCE_FIELD: item.get("data_source") or default_data_source,
             "视频标题": item.get("video_title"),
             cross_model.CONTENT_WORK_LINK_FIELD: item.get("content_work_links") or [],
         }

@@ -16,6 +16,7 @@ PLATFORM_LABELS = {
     "bili": "B站",
     "douyin": "抖音",
     "xiaohongshu": "小红书",
+    "youtube": "YouTube",
 }
 
 
@@ -130,7 +131,7 @@ def build_browser_preflight_command():
 
 
 def run_browser_preflight(result, args, platform):
-    if not args.browser_preflight or platform == "xiaohongshu":
+    if not args.browser_preflight or platform in {"xiaohongshu", "youtube"}:
         return True
     step_name = f"{platform}_browser_preflight"
     step = run_step(step_name, build_browser_preflight_command(), timeout=args.browser_preflight_timeout)
@@ -238,6 +239,7 @@ def build_douyin_enrich_command(args):
 
 
 def build_platform_postprocess_command(args, platform, manifest_path):
+    language = args.youtube_postprocess_language if platform == "youtube" else args.postprocess_language
     cmd = [
         sys.executable,
         str(ROOT / "postprocess_platform_videos.py"),
@@ -250,7 +252,7 @@ def build_platform_postprocess_command(args, platform, manifest_path):
         "--device",
         args.postprocess_device,
         "--language",
-        args.postprocess_language,
+        language,
         "--threads",
         str(args.postprocess_threads),
     ]
@@ -280,6 +282,11 @@ def should_postprocess(args, manifest_path, summary):
         return True
     if summary is None:
         return True
+    if "downloaded" in summary:
+        try:
+            return int(summary.get("downloaded") or 0) > 0
+        except (TypeError, ValueError):
+            return False
     for key in ["downloaded", "created_video_records", "synced", "successes"]:
         try:
             if int(summary.get(key) or 0) > 0:
@@ -307,6 +314,26 @@ def run_postprocess_step(result, args, platform, manifest_path, summary):
             write_json(MANIFEST_ROOT / f"{ts_slug()}-all-platform-latest.json", result)
             raise SystemExit(step["returncode"])
     return step
+
+
+def build_youtube_download_command(args):
+    cmd = [
+        sys.executable,
+        str(ROOT / "download_youtube_latest.py"),
+        "--videos-per-creator",
+        str(args.youtube_videos_per_creator),
+        "--recent-days",
+        str(args.youtube_recent_days),
+        "--retries",
+        str(args.youtube_retries),
+    ]
+    if args.youtube_max_creators is not None:
+        cmd.extend(["--max-creators", str(args.youtube_max_creators)])
+    if args.youtube_max_total_videos is not None:
+        cmd.extend(["--max-total-videos", str(args.youtube_max_total_videos)])
+    if args.dry_run:
+        cmd.append("--dry-run")
+    return cmd
 
 
 def build_xiaohongshu_download_command(args):
@@ -373,8 +400,14 @@ def build_xiaohongshu_comments_command(args, manifest_path):
 
 
 def parse_args():
-    parser = argparse.ArgumentParser(description="Run latest-video ingestion for Bilibili, Douyin, and Xiaohongshu creators.")
-    parser.add_argument("--platform", choices=["all", "bili", "douyin", "xiaohongshu"], default="all")
+    parser = argparse.ArgumentParser(
+        description="Run latest-video ingestion for Bilibili, Douyin, Xiaohongshu, and YouTube creators."
+    )
+    parser.add_argument(
+        "--platform",
+        choices=["all", "bili", "douyin", "xiaohongshu", "youtube"],
+        default="all",
+    )
     parser.add_argument("--dry-run", action="store_true", help="Do not write or download Bili; parse Douyin only.")
     parser.add_argument("--stop-on-error", action="store_true")
     parser.add_argument(
@@ -398,6 +431,7 @@ def parse_args():
     parser.add_argument("--postprocess-model", default="large-v3-turbo")
     parser.add_argument("--postprocess-device", default="cuda")
     parser.add_argument("--postprocess-language", default="zh")
+    parser.add_argument("--youtube-postprocess-language", default="en")
     parser.add_argument("--postprocess-threads", type=int, default=4)
     parser.add_argument("--postprocess-max-videos", type=int, default=1, help="Safety cap for one run. Use a larger value explicitly for batch jobs.")
     parser.add_argument("--postprocess-max-parts", type=int)
@@ -450,6 +484,11 @@ def parse_args():
     parser.add_argument("--xiaohongshu-comments-max-reply-rounds", type=int, default=14)
     parser.add_argument("--xiaohongshu-comments-max-table-rows", type=int, default=30)
     parser.add_argument("--xiaohongshu-comments-no-images", action="store_true")
+    parser.add_argument("--youtube-videos-per-creator", type=int, default=3)
+    parser.add_argument("--youtube-max-creators", type=int)
+    parser.add_argument("--youtube-max-total-videos", type=int)
+    parser.add_argument("--youtube-recent-days", type=int, default=7)
+    parser.add_argument("--youtube-retries", type=int, default=1)
     return parser.parse_args()
 
 
@@ -469,6 +508,7 @@ def main():
             "bili": bool(args.browser_preflight),
             "douyin": bool(args.browser_preflight),
             "xiaohongshu": False,
+            "youtube": False,
         },
     }
 
@@ -606,6 +646,32 @@ def main():
                     raise SystemExit(comments_step["returncode"])
         if xhs_sync_ok:
             run_postprocess_step(result, args, "xiaohongshu", xhs_manifest, xhs_summary)
+
+    if platform_enabled(args, "youtube"):
+        before = time.time()
+        step = run_step("youtube_download", build_youtube_download_command(args), timeout=None)
+        result["steps"].append(step)
+        youtube_manifest = latest_manifest("*-youtube-latest-download.json", before)
+        if youtube_manifest:
+            result["manifests"]["youtube_download"] = str(youtube_manifest)
+            youtube_summary = read_manifest_summary(youtube_manifest)
+            result["summaries"]["youtube_download"] = youtube_summary
+        else:
+            youtube_summary = None
+        if step["returncode"] != 0:
+            result["failures"].append({"step": "youtube_download", "returncode": step["returncode"]})
+            if args.stop_on_error:
+                result["ended_at"] = now_str()
+                write_json(MANIFEST_ROOT / f"{ts_slug()}-all-platform-latest.json", result)
+                raise SystemExit(step["returncode"])
+        if step["returncode"] == 0:
+            run_postprocess_step(
+                result,
+                args,
+                "youtube",
+                youtube_manifest,
+                youtube_summary,
+            )
 
     result["ended_at"] = now_str()
     result["summary"] = {

@@ -71,6 +71,7 @@ CONTENT_WORK_FIELDS = [
             {"name": ps.PLATFORM_BILI, "hue": "Blue"},
             {"name": ps.PLATFORM_DOUYIN, "hue": "Orange"},
             {"name": ps.PLATFORM_XIAOHONGSHU, "hue": "Carmine"},
+            {"name": ps.PLATFORM_YOUTUBE, "hue": "Red"},
         ],
     },
     {"type": "text", "name": "主素材视频路径"},
@@ -204,7 +205,12 @@ def format_datetime(value: datetime | None) -> str | None:
 
 def normalize_title(value: Any) -> str:
     text = unicodedata.normalize("NFKC", cell_text(value)).lower()
-    text = re.sub(r"\s*-\s*(抖音|哔哩哔哩|bilibili|小红书)\s*$", "", text, flags=re.I)
+    text = re.sub(
+        r"\s*-\s*(抖音|哔哩哔哩|bilibili|小红书|youtube)\s*$",
+        "",
+        text,
+        flags=re.I,
+    )
     text = re.sub(r"#[^#\s]+", "", text)
     return "".join(char for char in text if char.isalnum())
 

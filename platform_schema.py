@@ -4,7 +4,8 @@ import re
 PLATFORM_BILI = "B站"
 PLATFORM_DOUYIN = "抖音"
 PLATFORM_XIAOHONGSHU = "小红书"
-PLATFORMS = [PLATFORM_BILI, PLATFORM_DOUYIN, PLATFORM_XIAOHONGSHU]
+PLATFORM_YOUTUBE = "YouTube"
+PLATFORMS = [PLATFORM_BILI, PLATFORM_DOUYIN, PLATFORM_XIAOHONGSHU, PLATFORM_YOUTUBE]
 
 PLATFORM_FIELD = "平台"
 CREATOR_PLATFORM_ID_FIELD = "平台用户ID"
@@ -20,6 +21,7 @@ PLATFORM_FIELD_SPEC_MULTI = {
         {"name": PLATFORM_BILI, "hue": "Blue", "lightness": "Lighter"},
         {"name": PLATFORM_DOUYIN, "hue": "Orange", "lightness": "Lighter"},
         {"name": PLATFORM_XIAOHONGSHU, "hue": "Carmine", "lightness": "Lighter"},
+        {"name": PLATFORM_YOUTUBE, "hue": "Red", "lightness": "Lighter"},
     ],
 }
 
@@ -104,6 +106,11 @@ def infer_xhs_user_id(value):
     return match.group(1) if match else ""
 
 
+def infer_youtube_channel_id(value):
+    match = re.search(r"youtube\.com/channel/(UC[0-9A-Za-z_-]+)", str(value or ""), flags=re.I)
+    return match.group(1) if match else ""
+
+
 def infer_creator_id(row, platform):
     if platform == PLATFORM_BILI:
         return infer_bili_mid(row.get(HOME_FIELD))
@@ -111,6 +118,8 @@ def infer_creator_id(row, platform):
         return infer_douyin_sec_uid(row.get(HOME_FIELD))
     if platform == PLATFORM_XIAOHONGSHU:
         return infer_xhs_user_id(row.get(HOME_FIELD))
+    if platform == PLATFORM_YOUTUBE:
+        return infer_youtube_channel_id(row.get(HOME_FIELD))
     return ""
 
 

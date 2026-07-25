@@ -3,6 +3,7 @@ import html
 import json
 import re
 import tempfile
+import time
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -38,6 +39,7 @@ REQUIRED_BY_PLATFORM = {
     "bili": ["博主名称", "主页链接", "平台用户ID", "平台", "是否持续跟踪", "最近采集时间"],
     "douyin": ["博主名称", "主页链接", "平台用户ID", "平台", "是否持续跟踪", "最近采集时间"],
     "xiaohongshu": ["博主名称", "主页链接", "平台用户ID", "平台", "是否持续跟踪", "最近采集时间"],
+    "youtube": ["博主名称", "主页链接", "平台用户ID", "平台", "是否持续跟踪", "最近采集时间"],
 }
 
 CREATOR_FIELD_SPECS = {
@@ -193,6 +195,8 @@ def detect_platform(url, requested):
         detected = "douyin"
     elif "xiaohongshu.com" in lower or "xhslink.com" in lower:
         detected = "xiaohongshu"
+    elif re.search(r"(?:youtube\.com|youtu\.be)/(?:@|channel/|c/|user/)", lower):
+        detected = "youtube"
     if requested != "auto":
         if detected and detected != requested:
             raise RuntimeError(f"URL looks like {detected}, but --platform={requested}.")
@@ -259,6 +263,59 @@ def fetch_bili_profile(url):
     if not profile["name"]:
         raise RuntimeError("Could not parse Bilibili creator name from API or homepage title.")
     return profile
+
+
+def fetch_youtube_profile(url):
+    homepage = str(url or "").strip().rstrip("/")
+    if not re.search(r"(?:youtube\.com|youtu\.be)/(?:@|channel/|c/|user/)", homepage, flags=re.I):
+        raise RuntimeError("YouTube URL must be a channel homepage URL.")
+    videos_url = homepage if homepage.lower().endswith("/videos") else f"{homepage}/videos"
+    result = bili.run_command(
+        [
+            "yt-dlp",
+            "--no-update",
+            "--js-runtimes",
+            "node",
+            "--flat-playlist",
+            "--playlist-end",
+            "1",
+            "--dump-single-json",
+            videos_url,
+        ],
+        timeout=120,
+    )
+    try:
+        payload = json.loads(result.stdout)
+    except json.JSONDecodeError as exc:
+        raise RuntimeError(f"Could not parse YouTube channel metadata: {exc}") from exc
+    channel_id = str(payload.get("channel_id") or payload.get("id") or "").strip()
+    name = str(payload.get("channel") or payload.get("uploader") or payload.get("title") or "").strip()
+    name = re.sub(r"\s*-\s*Videos\s*$", "", name, flags=re.I).strip()
+    if not channel_id.startswith("UC"):
+        raise RuntimeError("YouTube channel metadata did not expose a stable channel ID.")
+    if not name:
+        raise RuntimeError("YouTube channel metadata did not expose a channel name.")
+    canonical_homepage = f"https://www.youtube.com/channel/{channel_id}"
+    followers = payload.get("channel_follower_count")
+    return {
+        "platform": "youtube",
+        "url": canonical_homepage,
+        "platform_id": channel_id,
+        "name": name,
+        "fans_display": format_count_cn(followers) if isinstance(followers, int) else None,
+        "fans_number": followers if isinstance(followers, int) else None,
+        "field_sources": {
+            "博主名称": "youtube_ytdlp_channel",
+            "主页链接": "youtube_channel_id",
+            "平台用户ID": "youtube_ytdlp_channel",
+            "平台": "detector",
+            "是否持续跟踪": "argument_default",
+            "最近采集时间": "local_clock",
+            "粉丝数显示": "youtube_ytdlp_channel" if isinstance(followers, int) else "unavailable",
+            "粉丝数数字": "youtube_ytdlp_channel" if isinstance(followers, int) else "unavailable",
+        },
+        "input_homepage": homepage,
+    }
 
 
 def extract_sec_uid(url):
@@ -640,6 +697,8 @@ def fetch_profile(url, platform):
         return fetch_douyin_profile(url)
     if platform == "xiaohongshu":
         return fetch_xhs_profile(url)
+    if platform == "youtube":
+        return fetch_youtube_profile(url)
     raise RuntimeError(f"Unsupported platform: {platform}")
 
 
@@ -663,7 +722,12 @@ def existing_platforms(row):
 
 
 def platform_label(platform):
-    return {"bili": "B站", "douyin": "抖音", "xiaohongshu": "小红书"}.get(platform, platform)
+    return {
+        "bili": "B站",
+        "douyin": "抖音",
+        "xiaohongshu": "小红书",
+        "youtube": "YouTube",
+    }.get(platform, platform)
 
 
 def required_fields_for(profile):
@@ -686,8 +750,15 @@ def copy_field_spec_as_field(spec):
     return field
 
 
-def ensure_platform_option(config, table_id, field_map, label, *, dry_run):
-    field = field_map.get("平台")
+def platform_option_spec(label):
+    for option in ps.PLATFORM_FIELD_SPEC_MULTI.get("options") or []:
+        if isinstance(option, dict) and option.get("name") == label:
+            return dict(option)
+    return {"name": label, "hue": "Gray", "lightness": "Lighter"}
+
+
+def ensure_select_option(config, table_id, field_map, field_name, label, *, dry_run):
+    field = field_map.get(field_name)
     if not field or field.get("type") != "select":
         return []
     options = field.get("options") or []
@@ -696,8 +767,8 @@ def ensure_platform_option(config, table_id, field_map, label, *, dry_run):
         return []
     if dry_run:
         updated_field = dict(field)
-        updated_field["options"] = options + [{"name": label, "hue": "Carmine", "lightness": "Lighter"}]
-        field_map["平台"] = updated_field
+        updated_field["options"] = options + [platform_option_spec(label)]
+        field_map[field_name] = updated_field
         return [label]
 
     data = bili.run_lark(
@@ -711,17 +782,17 @@ def ensure_platform_option(config, table_id, field_map, label, *, dry_run):
             "--table-id",
             table_id,
             "--field-id",
-            "平台",
+            field_name,
         ],
         timeout=60,
     )
     current = (data.get("data") or {}).get("field") or field
     current_options = current.get("options") or []
     if label not in [item.get("name") for item in current_options if isinstance(item, dict)]:
-        current_options = current_options + [{"name": label, "hue": "Carmine", "lightness": "Lighter"}]
+        current_options = current_options + [platform_option_spec(label)]
         payload = {
             "type": "select",
-            "name": current.get("name") or "平台",
+            "name": current.get("name") or field_name,
             "multiple": current.get("multiple") is True,
             "options": current_options,
         }
@@ -743,10 +814,40 @@ def ensure_platform_option(config, table_id, field_map, label, *, dry_run):
             ],
             timeout=120,
         )
+        confirmations = 0
+        for attempt in range(1, 8):
+            time.sleep(1)
+            probe = bili.field_names(config, table_id)
+            probe_options = (probe.get(field_name) or {}).get("options") or []
+            if label in [item.get("name") for item in probe_options if isinstance(item, dict)]:
+                confirmations += 1
+                if confirmations >= 2:
+                    break
+            else:
+                confirmations = 0
+            print(
+                f"[schema] waiting for platform option propagation: "
+                f"{label} attempt={attempt}/7"
+            )
+        if confirmations < 2:
+            raise RuntimeError(
+                f"Platform option {label!r} was not confirmed after field update"
+            )
     refreshed = bili.field_names(config, table_id)
     field_map.clear()
     field_map.update(refreshed)
     return [label]
+
+
+def ensure_platform_option(config, table_id, field_map, label, *, dry_run):
+    return ensure_select_option(
+        config,
+        table_id,
+        field_map,
+        "平台",
+        label,
+        dry_run=dry_run,
+    )
 
 
 def ensure_creator_schema(config, table_id, field_map, profile, *, dry_run):
@@ -868,7 +969,26 @@ def create_record(config, table_id, values, *, dry_run):
     row = [values[field] for field in fields]
     if dry_run:
         return "dry_run_record_id", {"fields": fields, "row": row}
-    data = run_lark_with_json(config, table_id, "+record-batch-create", {"fields": fields, "rows": [row]})
+    data = None
+    for attempt in range(1, 4):
+        try:
+            data = run_lark_with_json(
+                config,
+                table_id,
+                "+record-batch-create",
+                {"fields": fields, "rows": [row]},
+            )
+            break
+        except RuntimeError as exc:
+            if "800030005" not in str(exc) or attempt >= 3:
+                raise
+            print(
+                f"[schema] record write saw a not-yet-propagated select option; "
+                f"retrying attempt={attempt}/3"
+            )
+            time.sleep(attempt * 2)
+    if data is None:
+        raise RuntimeError("record create did not return a result")
     record_ids = data.get("data", {}).get("record_id_list") or []
     if not record_ids:
         raise RuntimeError(f"record create returned no record_id: {json.dumps(data, ensure_ascii=False)[:1000]}")
@@ -961,7 +1081,7 @@ def parse_args():
     parser.add_argument("--urls-file", help="Text file with one creator homepage URL per line.")
     parser.add_argument(
         "--platform",
-        choices=["auto", "bili", "douyin", "xiaohongshu"],
+        choices=["auto", "bili", "douyin", "xiaohongshu", "youtube"],
         default="auto",
         help="Platform detector override.",
     )

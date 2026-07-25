@@ -422,7 +422,7 @@ def run(args: argparse.Namespace) -> tuple[Path, dict[str, Any]]:
             len(manifest["failures"]) + len(manifest["deferred"]),
             manifest_path,
             failure_summary,
-            task_name="三平台视频指标检查点",
+            task_name="跨平台视频指标检查点",
             task_type="指标快照",
             target_scope=("指定内容作品即时刷新" if args.live else "按各平台发布时间执行 T+3/T+7"),
         )

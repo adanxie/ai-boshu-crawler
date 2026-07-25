@@ -124,7 +124,23 @@ Then read usable `postprocess/speech-clean.txt`, write `内容摘要` / `关键�
 
 Do not run Xiaohongshu full comments in the daily workflow. The old `xiaohongshu-video-comments-download` skill is deprecated under `.agents/skills/废弃/`; only reintroduce comment crawling after an active replacement has been restored or explicitly requested and validated. Report `Security Verification`, `Request too frequent`, repeated no-MP4 results, or URL validation failures as platform/browser-state failures.
 
-## 6. Verification Checklist
+## 6. YouTube Section
+
+Run the independent YouTube section after Xiaohongshu:
+
+```powershell
+python .\download_youtube_latest.py --videos-per-creator 3 --recent-days 7 --retries 1
+```
+
+If downloaded successes exist:
+
+```powershell
+python .\postprocess_platform_videos.py --platform YouTube --download-manifest <youtube-latest-download.json> --model large-v3-turbo --device cuda --language en
+```
+
+The downloader scans only `/videos`, caps media at 1080p, and prefers original-language captions such as `en-orig`. Read each usable `postprocess/speech-clean.txt`, write `内容摘要` / `关键要点`, create curation JSON with `video-transcript-doc-writer`, and publish the transcript document. Do not run Chrome preflight, Shorts, live-stream, or full-comment workflows for YouTube.
+
+## 7. Verification Checklist
 
 Verify:
 
@@ -134,9 +150,11 @@ Verify:
 - `爬取任务日志` rows exist for scripts that write task logs.
 - Transcript-doc manifests summarize created/updated/skipped/failed.
 - Xiaohongshu `note-snapshot.json` contains no `xsec`, cookie, or token-like fields.
+- YouTube records have one stable Channel ID, one Video ID, original-caption provenance when available, and no duplicate `平台 + 平台视频ID`.
 
 Use final Chinese report sections for:
 
 - Bilibili downloaded / failed / skipped_existing / skipped_not_today / created_video_records / created_metric_snapshots / postprocess / content updates / docs / comments / manifests / task-log ids.
 - Douyin creators considered / downloaded / skipped_existing / failed / transcribed / sync / enrichment / docs / duplicate checks / task-log ids / visible-comment limitations.
 - Xiaohongshu creators considered / downloaded / skipped_existing / failed / sync / postprocess / docs / duplicate checks / task-log ids / anti-risk failures / failure examples.
+- YouTube creators considered / downloaded / metrics_only / skipped_existing / skipped_not_recent / failed / created records / initial and checkpoint snapshots / original-caption source / docs / duplicate checks / manifest.

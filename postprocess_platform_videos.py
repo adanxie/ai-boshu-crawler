@@ -510,7 +510,11 @@ def process_video(config, row, args):
 
 def parse_args():
     parser = argparse.ArgumentParser(description="Platform-neutral local video postprocess: audio extraction, ASR, and transcript path writeback.")
-    parser.add_argument("--platform", choices=["all", "B站", "抖音", "小红书"], default="all")
+    parser.add_argument(
+        "--platform",
+        choices=["all", "B站", "抖音", "小红书", "YouTube"],
+        default="all",
+    )
     parser.add_argument("--record-id")
     parser.add_argument("--platform-video-id", help="Match 平台视频ID.")
     parser.add_argument("--download-manifest", help="Limit processing to IDs present in a platform download manifest.")

@@ -174,8 +174,9 @@ def find_source_subtitles(bvid_dir):
                 break
         else:
             lang_score = 99
+        original_score = 0 if "-orig" in name or ".orig." in name else 1
         ext_score = {".srt": 0, ".vtt": 1, ".json": 2}.get(path.suffix.lower(), 9)
-        return (lang_score, ext_score, path.name)
+        return (lang_score, original_score, ext_score, path.name)
 
     return sorted(candidates, key=subtitle_sort_key)
 

@@ -805,7 +805,12 @@ def process_row(config, row, creators_by_record_id, curations, args):
 def parse_args():
     parser = argparse.ArgumentParser(description="Create Feishu docs for local video transcripts and write document URLs back to the video table.")
     parser.add_argument("--record-id", help="Only process one Feishu video record.")
-    parser.add_argument("--platform", choices=["B站", "抖音", "小红书", "all"], default="all", help="Filter records by platform. Default: all.")
+    parser.add_argument(
+        "--platform",
+        choices=["B站", "抖音", "小红书", "YouTube", "all"],
+        default="all",
+        help="Filter records by platform. Default: all.",
+    )
     parser.add_argument("--all", action="store_true", help="Process every matching historical video record. Without this, default is one record.")
     parser.add_argument("--max-records", type=int, help="Maximum records to process. Default: 1 unless --record-id is set.")
     parser.add_argument("--dry-run", action="store_true", help="Preview selected records without creating docs or writing Base.")

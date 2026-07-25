@@ -161,10 +161,20 @@ def candidate_sort_key(video: dict[str, Any]) -> tuple[int, int, datetime, str]:
     platform = ps.video_platform(video)
     is_linked_singleton = bool(model.link_ids(video.get(model.CONTENT_WORK_LINK_FIELD)))
     if is_linked_singleton:
-        platform_order = {ps.PLATFORM_DOUYIN: 0, ps.PLATFORM_XIAOHONGSHU: 1, ps.PLATFORM_BILI: 2}
+        platform_order = {
+            ps.PLATFORM_DOUYIN: 0,
+            ps.PLATFORM_XIAOHONGSHU: 1,
+            ps.PLATFORM_YOUTUBE: 2,
+            ps.PLATFORM_BILI: 3,
+        }
         phase = 1
     else:
-        platform_order = {ps.PLATFORM_BILI: 0, ps.PLATFORM_DOUYIN: 1, ps.PLATFORM_XIAOHONGSHU: 2}
+        platform_order = {
+            ps.PLATFORM_BILI: 0,
+            ps.PLATFORM_YOUTUBE: 1,
+            ps.PLATFORM_DOUYIN: 2,
+            ps.PLATFORM_XIAOHONGSHU: 3,
+        }
         phase = 0
     return (
         phase,

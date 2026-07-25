@@ -168,7 +168,7 @@ outputs/creator-analysis/
 
 | 时间 | Codex 自动化 |
 | --- | --- |
-| 每日 16:00 | 更新三平台博主数据并写入飞书 |
+| 每日 16:00 | 更新跨平台博主数据并写入飞书 |
 | 每日 17:00 | 只运行 `python .\run_feishu_local_sync.py` |
 | 每日 18:00 | 调用 `creator-daily-analysis` |
 | 每三天 18:30 | 调用 `creator-three-day-analysis` |
