@@ -140,7 +140,17 @@ python .\postprocess_platform_videos.py --platform YouTube --download-manifest <
 
 The downloader scans only `/videos`, caps media at 1080p, and prefers original-language captions such as `en-orig`. Read each usable `postprocess/speech-clean.txt`, write `内容摘要` / `关键要点`, create curation JSON with `video-transcript-doc-writer`, and publish the transcript document. Do not run Chrome preflight, Shorts, live-stream, or full-comment workflows for YouTube.
 
-## 7. Verification Checklist
+## 7. Cross-Platform Content Reconciliation
+
+After every platform section has finished writing its video records, run:
+
+```powershell
+python .\sync_content_works.py --recent-days 14
+```
+
+This step is metadata-only and must not download media. It may auto-link publications only when their linked creator rows share the same non-empty `跨平台主体标识`; title, local transcript/description text, publish time, and duration are supporting signals. Keep lower-confidence candidates in `pending_confirmation`. Verify the newest `*-content-work-sync.json`, snapshot-link repairs, and failures.
+
+## 8. Verification Checklist
 
 Verify:
 
@@ -151,6 +161,7 @@ Verify:
 - Transcript-doc manifests summarize created/updated/skipped/failed.
 - Xiaohongshu `note-snapshot.json` contains no `xsec`, cookie, or token-like fields.
 - YouTube records have one stable Channel ID, one Video ID, original-caption provenance when available, and no duplicate `平台 + 平台视频ID`.
+- The newest content-work sync manifest has no failures and reports `auto_linked`, `pending_confirmation`, `single_platform`, and snapshot-link repairs.
 
 Use final Chinese report sections for:
 

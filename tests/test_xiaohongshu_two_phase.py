@@ -191,6 +191,60 @@ class TokenAndDiscoveryTests(unittest.TestCase):
 
 
 class PartialDownloadTests(unittest.TestCase):
+    def test_metadata_only_persists_text_evidence_without_media_download(self):
+        with tempfile.TemporaryDirectory() as temp_dir:
+            temp = Path(temp_dir)
+            note_id = "6a5000010000000012345678"
+            note_dir = temp / "creator_a" / note_id
+            discovery_path = temp / "discovery.json"
+            home.write_json(
+                discovery_path,
+                {
+                    "status": "complete",
+                    "started_at": "2026-07-26 10:00:00",
+                    "creators": [{"key": "creator_a", "metadata_only": True}],
+                    "pending_downloads": [
+                        {
+                            "creator": {"key": "creator_a", "metadata_only": True},
+                            "index": 1,
+                            "note_id": note_id,
+                            "title": "同源视频标题",
+                            "raw_text": "这是用于跨平台匹配的小红书卡片文案",
+                            "signed_url": (
+                                f"https://www.xiaohongshu.com/explore/{note_id}"
+                                "?xsec_token=valid-token"
+                            ),
+                            "captured_at": datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
+                            "capture_source": "dom",
+                            "note_dir": str(note_dir),
+                            "selection_strategy": "video_marker_note_id_timestamp_desc",
+                            "selected_profile_rank": 1,
+                        }
+                    ],
+                    "skipped_existing": [],
+                    "failures": [],
+                    "not_attempted_after_stop": [],
+                },
+            )
+
+            with patch.object(home, "run_resource_download") as download:
+                manifest = home.run_batch_downloads(
+                    discovery_path,
+                    timing_args(temp / "videos"),
+                    temp / "run.json",
+                )
+
+            download.assert_not_called()
+            success = manifest["successes"][0]
+            self.assertTrue(success["metadata_only"])
+            self.assertIsNone(success["video_path"])
+            self.assertIn(
+                "这是用于跨平台匹配的小红书卡片文案",
+                Path(success["content_path"]).read_text(encoding="utf-8"),
+            )
+            snapshot = home.read_json(Path(success["snapshot_file"]))
+            self.assertNotIn("xsec_token", snapshot["note_url"])
+
     def test_partial_discovery_still_downloads_valid_pending_url(self):
         with tempfile.TemporaryDirectory() as temp_dir:
             temp = Path(temp_dir)

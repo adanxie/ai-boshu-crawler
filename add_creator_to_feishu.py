@@ -10,6 +10,7 @@ import urllib.request
 from datetime import datetime
 from pathlib import Path
 
+import cross_platform_model as cross_model
 import download_bili_following_latest as bili
 import platform_schema as ps
 
@@ -33,6 +34,8 @@ FIELD_SET = [
     "粉丝数显示",
     "粉丝数数字",
     "最近采集时间",
+    cross_model.CREATOR_IDENTITY_FIELD,
+    cross_model.CREATOR_COLLECTION_STRATEGY_FIELD,
 ]
 
 REQUIRED_BY_PLATFORM = {
@@ -43,6 +46,7 @@ REQUIRED_BY_PLATFORM = {
 }
 
 CREATOR_FIELD_SPECS = {
+    **cross_model.CREATOR_MODEL_FIELDS,
     "平台": ps.PLATFORM_FIELD_SPEC_MULTI,
     "平台用户ID": ps.CREATOR_PLATFORM_ID_FIELD_SPEC,
     "主页链接": {"type": "text", "name": "主页链接", "style": {"type": "url"}},
@@ -741,6 +745,10 @@ def required_fields_for(profile):
         optional.append("小红书获赞收藏数显示")
     if profile.get("platform") == "xiaohongshu" and profile.get("likes_collects_number") is not None:
         optional.append("小红书获赞收藏数数字")
+    if profile.get("cross_platform_identity") is not None:
+        optional.append(cross_model.CREATOR_IDENTITY_FIELD)
+    if profile.get("collection_strategy") is not None:
+        optional.append(cross_model.CREATOR_COLLECTION_STRATEGY_FIELD)
     return fields, optional
 
 
@@ -916,6 +924,10 @@ def build_values(profile, field_map, *, track):
         "是否持续跟踪": bool(track),
         "最近采集时间": now_str(),
     }
+    if profile.get("cross_platform_identity") is not None:
+        values[cross_model.CREATOR_IDENTITY_FIELD] = profile["cross_platform_identity"]
+    if profile.get("collection_strategy") is not None:
+        values[cross_model.CREATOR_COLLECTION_STRATEGY_FIELD] = profile["collection_strategy"]
     if profile.get("fans_display") is not None and "粉丝数显示" in field_map:
         values["粉丝数显示"] = profile["fans_display"]
     if profile.get("fans_number") is not None and "粉丝数数字" in field_map:
@@ -1030,6 +1042,14 @@ def load_creator_rows(config, table_id, field_map):
 
 
 def process_profile(config, table_id, field_map, rows, profile, args):
+    if (
+        profile["platform"] == "bili"
+        and profile.get("collection_strategy") == cross_model.CREATOR_STRATEGY_METRICS_ONLY
+    ):
+        raise RuntimeError(
+            "Bilibili creator onboarding does not support 仅采集数据; "
+            "keep Bilibili as 下载媒体/沿用原流程 or implement a separate metadata-only path first."
+        )
     effective_field_map, schema_changes = ensure_creator_schema(
         config, table_id, field_map, profile, dry_run=args.dry_run
     )
@@ -1047,6 +1067,8 @@ def process_profile(config, table_id, field_map, rows, profile, args):
             "fans_number": profile.get("fans_number"),
             "likes_collects_display": profile.get("likes_collects_display"),
             "likes_collects_number": profile.get("likes_collects_number"),
+            "cross_platform_identity": profile.get("cross_platform_identity"),
+            "collection_strategy": profile.get("collection_strategy"),
         },
         "field_sources": profile.get("field_sources") or {},
     }
@@ -1087,6 +1109,19 @@ def parse_args():
     )
     parser.add_argument("--dry-run", action="store_true", help="Parse and show intended writes without writing Feishu.")
     parser.add_argument("--overwrite", action="store_true", help="Overwrite non-empty fields on existing creators.")
+    parser.add_argument(
+        "--cross-platform-identity",
+        help="Stable identity shared by the same creator's accounts on different platforms.",
+    )
+    parser.add_argument(
+        "--collection-strategy",
+        choices=[
+            cross_model.CREATOR_STRATEGY_DEFAULT,
+            cross_model.CREATOR_STRATEGY_DOWNLOAD,
+            cross_model.CREATOR_STRATEGY_METRICS_ONLY,
+        ],
+        help="Creator-level media policy. Omit to preserve the existing blank/default behavior.",
+    )
     track_group = parser.add_mutually_exclusive_group()
     track_group.add_argument("--track", dest="track", action="store_true", default=True)
     track_group.add_argument("--no-track", dest="track", action="store_false")
@@ -1098,6 +1133,16 @@ def parse_args():
 
 def main():
     args = parse_args()
+    if args.cross_platform_identity is not None:
+        args.cross_platform_identity = args.cross_platform_identity.strip()
+        if not args.cross_platform_identity:
+            raise RuntimeError("--cross-platform-identity must not be blank.")
+        if len(args.cross_platform_identity) > 100 or any(
+            char in args.cross_platform_identity for char in "\r\n\t"
+        ):
+            raise RuntimeError(
+                "--cross-platform-identity must be a single-line value of at most 100 characters."
+            )
     urls = read_urls(args)
     config = bili.load_config()
     table_id = config["tables"]["creators"]["table_id"]
@@ -1108,6 +1153,8 @@ def main():
         "dry_run": args.dry_run,
         "overwrite": args.overwrite,
         "track": args.track,
+        "cross_platform_identity": args.cross_platform_identity,
+        "collection_strategy": args.collection_strategy,
         "max_creators": args.max_creators,
         "parsed": [],
         "created": [],
@@ -1119,6 +1166,13 @@ def main():
         try:
             platform = detect_platform(url, args.platform)
             profile = fetch_profile(url, platform)
+            profile["cross_platform_identity"] = args.cross_platform_identity
+            profile["collection_strategy"] = args.collection_strategy
+            profile.setdefault("field_sources", {})
+            if args.cross_platform_identity is not None:
+                profile["field_sources"][cross_model.CREATOR_IDENTITY_FIELD] = "argument"
+            if args.collection_strategy is not None:
+                profile["field_sources"][cross_model.CREATOR_COLLECTION_STRATEGY_FIELD] = "argument"
             sanitized_url = sanitize_url_for_manifest(url)
             profile["input_url"] = sanitized_url
             result["parsed"].append(
@@ -1132,6 +1186,8 @@ def main():
                     "fans_number": profile.get("fans_number"),
                     "likes_collects_display": profile.get("likes_collects_display"),
                     "likes_collects_number": profile.get("likes_collects_number"),
+                    "cross_platform_identity": profile.get("cross_platform_identity"),
+                    "collection_strategy": profile.get("collection_strategy"),
                 }
             )
             category, item = process_profile(config, table_id, field_map, rows, profile, args)

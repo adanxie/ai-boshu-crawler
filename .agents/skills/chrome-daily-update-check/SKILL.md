@@ -47,7 +47,9 @@ Use the existing project-local helpers:
 4. For newly transcribed videos, read `speech-clean.txt` yourself before writing `内容摘要` and `关键要点`.
 5. Use `video-transcript-doc-writer` to create curation JSON when producing readable transcript documents.
 6. Verify manifests, local files, duplicate `平台视频ID`, and task-log rows.
-7. Report in Chinese with platform-isolated counts and manifest paths.
+7. After all platform video rows have been written, run `sync_content_works.py --recent-days 14` once to reconcile high-confidence cross-platform publications into `内容作品`. This step must not download media and must not auto-link without a shared non-empty `跨平台主体标识`.
+8. Verify the content-work manifest, including `auto_linked`, `pending_confirmation`, snapshot-link repairs, and failures.
+9. Report in Chinese with platform-isolated counts and manifest paths.
 
 ## Runbook
 

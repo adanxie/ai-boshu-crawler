@@ -43,6 +43,8 @@ Supported arguments:
 - `--platform auto|bili|douyin|xiaohongshu|youtube`: default `auto`.
 - `--dry-run`: parse and show intended writes without writing Feishu.
 - `--overwrite`: update non-empty fields on existing creator rows.
+- `--cross-platform-identity`: stable identity shared by the same creator's separate platform rows.
+- `--collection-strategy 沿用原流程|下载媒体|仅采集数据`: optional media policy for the creator row.
 - `--track` / `--no-track`: set continuous tracking; default `--track`.
 - `--max-creators`: hard safety limit; default `10`.
 
@@ -52,7 +54,10 @@ All platforms:
 
 - One `博主` row represents one platform account.
 - Fill `博主名称`, `主页链接`, `平台用户ID`, `平台`, `是否持续跟踪`, `最近采集时间`.
+- When supplied, fill `跨平台主体标识` and `视频采集策略`.
 - `平台用户ID` stores Bilibili MID, Douyin SecUID, Xiaohongshu user ID, or YouTube Channel ID depending on `平台`.
+- Use the same non-empty `跨平台主体标识` for one creator's Bilibili, Douyin, Xiaohongshu, and YouTube account rows. Do not merge those accounts into one row.
+- Use `下载媒体` for the chosen primary media source and `仅采集数据` for Douyin, Xiaohongshu, or YouTube accounts that should only create platform-publication and metric records. Bilibili does not currently support `仅采集数据`.
 - Historical fields such as `B站MID`, `抖音SecUID`, `小红书用户ID`, `抖音主页链接`, `小红书主页链接`, `抖音持续跟踪`, and `小红书持续跟踪` were migrated into the unified fields and removed from the Feishu schema.
 
 Bilibili:
@@ -131,6 +136,14 @@ python -m pip show yt-dlp-ejs
 python .\add_creator_to_feishu.py --url "https://www.youtube.com/@danmartell" --dry-run --max-creators 1
 ```
 
+For cross-platform onboarding, pass the identity and strategy explicitly:
+
+```powershell
+python .\add_creator_to_feishu.py --url "https://space.bilibili.com/<mid>" --cross-platform-identity "creator_key" --collection-strategy "下载媒体" --dry-run --max-creators 1
+python .\add_creator_to_feishu.py --url "https://www.douyin.com/user/<sec_uid>" --cross-platform-identity "creator_key" --collection-strategy "仅采集数据" --dry-run --max-creators 1
+python .\add_creator_to_feishu.py --url "https://www.xiaohongshu.com/user/profile/<user_id>" --cross-platform-identity "creator_key" --collection-strategy "仅采集数据" --dry-run --max-creators 1
+```
+
 5. Write a single verified URL:
 
 ```powershell
@@ -138,6 +151,8 @@ python .\add_creator_to_feishu.py --url "https://www.youtube.com/@danmartell" --
 ```
 
 6. Read back the creator row with `lark-cli base +record-list` using the real `base_token` and `creators.table_id` from `feishu-base-config.json`. Verify `平台=YouTube`, the stable Channel ID, the canonical `/channel/<channel_id>` homepage, tracking state, and any returned follower count.
+
+For cross-platform onboarding, also verify `跨平台主体标识` and `视频采集策略`. Separate platform accounts must remain separate creator rows.
 
 7. Run the same URL again. The result must be `skipped` with `dedupe_basis=platform_user_id`; it must not create a second creator row.
 

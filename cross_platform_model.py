@@ -222,6 +222,14 @@ def normalize_creator_name(value: Any) -> str:
     return "".join(char for char in text if char.isalnum())
 
 
+def normalize_content_text(value: Any) -> str:
+    text = unicodedata.normalize("NFKC", cell_text(value)).lower()
+    text = re.sub(r"https?://\S+", "", text)
+    text = re.sub(r"#[^#\s]+", "", text)
+    normalized = "".join(char for char in text if char.isalnum())
+    return normalized[:6000]
+
+
 def compact_number_to_int(value: Any) -> int | None:
     if value is None:
         return None
@@ -270,6 +278,7 @@ class MatchEvidence:
     title_score: float
     creator_score: float
     creator_identity_match: bool
+    content_score: float | None
     duration_score: float | None
     publish_delta_hours: float | None
     reason: str
@@ -282,12 +291,14 @@ def publication_match(left: dict[str, Any], right: dict[str, Any]) -> MatchEvide
     left_platform = ps.video_platform(left)
     right_platform = ps.video_platform(right)
     if not left_platform or not right_platform or left_platform == right_platform:
-        return MatchEvidence(False, False, 0.0, 0.0, 0.0, False, None, None, "same_or_missing_platform")
+        return MatchEvidence(
+            False, False, 0.0, 0.0, 0.0, False, None, None, None, "same_or_missing_platform"
+        )
 
     left_title = normalize_title(left.get("视频标题"))
     right_title = normalize_title(right.get("视频标题"))
     if not left_title or not right_title:
-        return MatchEvidence(False, False, 0.0, 0.0, 0.0, False, None, None, "missing_title")
+        return MatchEvidence(False, False, 0.0, 0.0, 0.0, False, None, None, None, "missing_title")
     title_score = SequenceMatcher(None, left_title, right_title).ratio()
 
     left_creator_ids = set(link_ids(left.get("关联博主")))
@@ -316,9 +327,16 @@ def publication_match(left: dict[str, Any], right: dict[str, Any]) -> MatchEvide
             creator_score,
             creator_identity_match,
             None,
+            None,
             delta_hours,
             "publish_gap_over_7_days",
         )
+
+    left_content = normalize_content_text(left.get("_content_text"))
+    right_content = normalize_content_text(right.get("_content_text"))
+    content_score = None
+    if len(left_content) >= 40 and len(right_content) >= 40:
+        content_score = SequenceMatcher(None, left_content, right_content).ratio()
 
     left_duration = left.get("时长秒")
     right_duration = right.get("时长秒")
@@ -330,7 +348,17 @@ def publication_match(left: dict[str, Any], right: dict[str, Any]) -> MatchEvide
 
     time_score = 0.5 if delta_hours is None else max(0.0, 1 - delta_hours / (7 * 24))
     score_parts = [(title_score, 0.6), (creator_score, 0.25), (time_score, 0.15)]
-    if duration_score is not None:
+    if content_score is not None and duration_score is not None:
+        score_parts = [
+            (title_score, 0.35),
+            (content_score, 0.25),
+            (creator_score, 0.2),
+            (time_score, 0.1),
+            (duration_score, 0.1),
+        ]
+    elif content_score is not None:
+        score_parts = [(title_score, 0.45), (content_score, 0.25), (creator_score, 0.2), (time_score, 0.1)]
+    elif duration_score is not None:
         score_parts = [(title_score, 0.5), (creator_score, 0.2), (time_score, 0.1), (duration_score, 0.2)]
     score = sum(value * weight for value, weight in score_parts)
 
@@ -338,13 +366,22 @@ def publication_match(left: dict[str, Any], right: dict[str, Any]) -> MatchEvide
     same_creator_route = creator_score >= 0.82 and title_score >= 0.84
     duration_route = creator_score >= 0.72 and title_score >= 0.74 and (duration_score or 0) >= 0.9
     strong_title_route = title_score >= 0.96 and min(len(left_title), len(right_title)) >= 12
+    content_route = (
+        ((content_score or 0) >= 0.9 and title_score >= 0.4)
+        or ((content_score or 0) >= 0.72 and title_score >= 0.55)
+    )
     timely = delta_hours is None or delta_hours <= 7 * 24
     auto_match = timely and creator_identity_match and (
-        exact_distinctive_title or same_creator_route or duration_route or strong_title_route
+        exact_distinctive_title
+        or same_creator_route
+        or duration_route
+        or strong_title_route
+        or content_route
     )
     reason = (
         f"title={title_score:.3f};creator={creator_score:.3f};"
         f"creator_identity_match={creator_identity_match};"
+        f"content={content_score if content_score is not None else 'n/a'};"
         f"duration={duration_score if duration_score is not None else 'n/a'};"
         f"publish_delta_hours={delta_hours if delta_hours is not None else 'n/a'}"
     )
@@ -355,6 +392,7 @@ def publication_match(left: dict[str, Any], right: dict[str, Any]) -> MatchEvide
         title_score,
         creator_score,
         creator_identity_match,
+        content_score,
         duration_score,
         delta_hours,
         reason,

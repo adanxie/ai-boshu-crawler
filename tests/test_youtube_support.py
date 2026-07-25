@@ -9,6 +9,7 @@ from types import SimpleNamespace
 from unittest import mock
 
 import add_creator_to_feishu as add_creator
+import cross_platform_model as cross_model
 import download_all_platform_latest as orchestrator
 import download_youtube_latest as youtube
 import platform_metric_collectors as metric_collectors
@@ -37,6 +38,50 @@ class YouTubePlatformSchemaTests(unittest.TestCase):
 
 
 class AddYouTubeCreatorTests(unittest.TestCase):
+    def test_creator_controls_are_written_to_unified_fields(self):
+        field_map = {
+            "博主名称": {},
+            "平台": {"type": "select", "multiple": True},
+            "主页链接": {},
+            "平台用户ID": {},
+            "是否持续跟踪": {},
+            "最近采集时间": {},
+            cross_model.CREATOR_IDENTITY_FIELD: {},
+            cross_model.CREATOR_COLLECTION_STRATEGY_FIELD: {},
+        }
+        values = add_creator.build_values(
+            {
+                "platform": "youtube",
+                "name": "Dan Martell",
+                "url": f"https://www.youtube.com/channel/{CHANNEL_ID}",
+                "platform_id": CHANNEL_ID,
+                "cross_platform_identity": "dan_martell",
+                "collection_strategy": cross_model.CREATOR_STRATEGY_METRICS_ONLY,
+            },
+            field_map,
+            track=True,
+        )
+        self.assertEqual(values[cross_model.CREATOR_IDENTITY_FIELD], "dan_martell")
+        self.assertEqual(
+            values[cross_model.CREATOR_COLLECTION_STRATEGY_FIELD],
+            cross_model.CREATOR_STRATEGY_METRICS_ONLY,
+        )
+
+    def test_bilibili_metrics_only_is_rejected_before_schema_write(self):
+        with self.assertRaisesRegex(RuntimeError, "does not support 仅采集数据"):
+            add_creator.process_profile(
+                {},
+                "tbl",
+                {},
+                [],
+                {
+                    "platform": "bili",
+                    "platform_id": "123",
+                    "collection_strategy": cross_model.CREATOR_STRATEGY_METRICS_ONLY,
+                },
+                SimpleNamespace(dry_run=True),
+            )
+
     def test_detect_and_fetch_profile_with_stable_channel_id(self):
         payload = {
             "id": CHANNEL_ID,

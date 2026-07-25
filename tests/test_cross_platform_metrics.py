@@ -1,8 +1,11 @@
 from __future__ import annotations
 
+import tempfile
 import unittest
 from argparse import Namespace
 from datetime import datetime, timedelta
+from pathlib import Path
+from unittest import mock
 
 import cross_platform_model as model
 import platform_schema as ps
@@ -121,6 +124,74 @@ class ContentMatchTests(unittest.TestCase):
         evidence = model.publication_match(left, right)
         self.assertFalse(evidence.creator_identity_match)
         self.assertFalse(evidence.auto_match)
+
+    def test_content_text_can_confirm_edited_cross_platform_titles(self):
+        published = datetime(2026, 7, 1, 10, 0)
+        left = publication(
+            "bili",
+            ps.PLATFORM_BILI,
+            "AI自动化工作流完整教程",
+            published,
+            creator_id="bili_creator",
+        )
+        right = publication(
+            "xhs",
+            ps.PLATFORM_XIAOHONGSHU,
+            "AI工作流实战记录",
+            published + timedelta(hours=8),
+            creator_id="xhs_creator",
+            duration=None,
+        )
+        shared_script = "这是同一个视频的核心口播文案，用来验证跨平台内容相似度。" * 8
+        left["_content_text"] = shared_script
+        right["_content_text"] = shared_script + " 小红书版本结尾略有调整。"
+        left["_creator_identity_keys"] = ["creator_group_1"]
+        right["_creator_identity_keys"] = ["creator_group_1"]
+
+        evidence = model.publication_match(left, right)
+
+        self.assertIsNotNone(evidence.content_score)
+        self.assertGreater(evidence.content_score, 0.9)
+        self.assertTrue(evidence.auto_match)
+
+    def test_content_text_never_bypasses_creator_identity(self):
+        published = datetime(2026, 7, 1, 10, 0)
+        left = publication(
+            "bili",
+            ps.PLATFORM_BILI,
+            "AI自动化工作流完整教程",
+            published,
+            creator_id="bili_creator",
+        )
+        right = publication(
+            "douyin",
+            ps.PLATFORM_DOUYIN,
+            "AI工作流实战记录",
+            published + timedelta(hours=8),
+            creator_id="douyin_creator",
+        )
+        left["_content_text"] = "相同口播文案" * 30
+        right["_content_text"] = left["_content_text"]
+
+        evidence = model.publication_match(left, right)
+
+        self.assertGreater(evidence.content_score or 0, 0.9)
+        self.assertFalse(evidence.creator_identity_match)
+        self.assertFalse(evidence.auto_match)
+
+    def test_content_text_is_loaded_only_from_project_local_paths(self):
+        with tempfile.TemporaryDirectory() as temp_dir:
+            root = Path(temp_dir)
+            clean_path = root / "downloads" / "video" / "speech-clean.txt"
+            clean_path.parent.mkdir(parents=True)
+            clean_path.write_text("项目内的口播文案", encoding="utf-8")
+            videos = [{"清洗文案路径": str(clean_path)}]
+
+            with mock.patch.object(content_sync, "ROOT", root):
+                content_sync.add_content_text(videos)
+
+            self.assertEqual(videos[0]["_content_text"], "项目内的口播文案")
+            self.assertEqual(videos[0]["_content_text_source"], "清洗文案路径")
 
 
 class SingletonReconciliationTests(unittest.TestCase):

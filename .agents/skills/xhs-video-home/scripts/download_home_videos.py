@@ -1086,6 +1086,11 @@ def run_batch_downloads(
             write_json(run_manifest_path, manifest)
             continue
         if creator.get("metadata_only"):
+            snapshot_file, content_path = write_note_snapshot(
+                note_dir,
+                candidate,
+                str(item.get("selection_strategy") or ""),
+            )
             manifest["successes"].append(
                 {
                     **base,
@@ -1095,6 +1100,8 @@ def run_batch_downloads(
                     "video_path": None,
                     "media_files": [],
                     "media_files_count": 0,
+                    "snapshot_file": str(snapshot_file),
+                    "content_path": str(content_path),
                     "token_age_seconds": round(token_age_seconds, 3),
                 }
             )

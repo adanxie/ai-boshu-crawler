@@ -20,6 +20,8 @@ from feishu_helpers import (
 
 ROOT = Path(__file__).resolve().parent
 MANIFEST_ROOT = ROOT / "downloads" / "manifests"
+CONTENT_TEXT_PATH_FIELDS = ["清洗文案路径", "视频文案路径", "原始文案路径"]
+MAX_CONTENT_TEXT_BYTES = 2_000_000
 
 
 def now_str() -> str:
@@ -88,6 +90,7 @@ def load_videos(config: dict[str, Any], table_id: str) -> list[dict[str, Any]]:
         "发布时间",
         "时长秒",
         "视频文件路径",
+        *CONTENT_TEXT_PATH_FIELDS,
         model.CONTENT_WORK_LINK_FIELD,
         model.DOWNLOAD_STRATEGY_FIELD,
         model.MATCH_STATUS_FIELD,
@@ -99,6 +102,34 @@ def load_videos(config: dict[str, Any], table_id: str) -> list[dict[str, Any]]:
         for field in desired:
             row.setdefault(field, None)
     return rows
+
+
+def safe_local_text(value: Any) -> str:
+    raw = model.cell_text(value)
+    if not raw:
+        return ""
+    path = Path(raw)
+    if not path.is_absolute():
+        path = ROOT / path
+    try:
+        resolved = path.resolve(strict=True)
+        resolved.relative_to(ROOT.resolve())
+    except (FileNotFoundError, OSError, ValueError):
+        return ""
+    if not resolved.is_file() or resolved.stat().st_size > MAX_CONTENT_TEXT_BYTES:
+        return ""
+    return resolved.read_text(encoding="utf-8", errors="replace")
+
+
+def add_content_text(videos: list[dict[str, Any]]) -> None:
+    for video in videos:
+        video["_content_text"] = ""
+        for field in CONTENT_TEXT_PATH_FIELDS:
+            text = safe_local_text(video.get(field))
+            if text.strip():
+                video["_content_text"] = text
+                video["_content_text_source"] = field
+                break
 
 
 def load_works(config: dict[str, Any], table_id: str) -> list[dict[str, Any]]:
@@ -339,6 +370,7 @@ def sync(args: argparse.Namespace) -> tuple[Path, dict[str, Any]]:
     creators = load_creators(config)
     videos = load_videos(config, videos_table_id)
     add_creator_names(videos, creators)
+    add_content_text(videos)
     videos_by_id = {item["_record_id"]: item for item in videos}
     works = load_works(config, content_table_id)
     works_by_id = {item["_record_id"]: item for item in works}
