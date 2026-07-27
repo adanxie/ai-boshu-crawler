@@ -36,6 +36,7 @@ CONTENT_SCOPE = "readable_transcript"
 EXTRACTOR_VERSION = 1
 FETCH_MIN_INTERVAL_SECONDS = 0.75
 FETCH_RETRY_DELAYS_SECONDS = (2, 5, 10, 20, 30)
+RETRYABLE_FETCH_TRANSPORT_ERRORS = {("network", "timeout")}
 MARKDOWN_TARGET_PATTERN = re.compile(r"\[[^]]*\]\((https?://[^\s)>]+)\)")
 URL_PATTERN = re.compile(r"https?://[^\s\])>]+")
 DOCUMENT_PATH_PATTERN = re.compile(r"^/(?:docx|wiki)/[^/]+/?$")
@@ -143,7 +144,15 @@ def parse_error_envelope(text: str) -> dict[str, Any]:
 
 def retryable_error(payload: dict[str, Any]) -> dict[str, Any] | None:
     error = payload.get("error")
-    if isinstance(error, dict) and error.get("retryable") is True:
+    if not isinstance(error, dict):
+        return None
+    if error.get("retryable") is True:
+        return error
+    error_key = (
+        str(error.get("type") or "").strip().lower(),
+        str(error.get("subtype") or "").strip().lower(),
+    )
+    if error_key in RETRYABLE_FETCH_TRANSPORT_ERRORS:
         return error
     return None
 

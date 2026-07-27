@@ -138,6 +138,57 @@ class FeishuTranscriptMirrorTests(unittest.TestCase):
         self.assertEqual(result.document_id, "doc_token_1")
         self.assertIn(mock.call(2), sleep.call_args_list)
 
+    def test_docs_fetch_retries_network_timeout_without_retryable_flag(self):
+        timeout = CompletedProcess(
+            args=[],
+            returncode=4,
+            stdout="",
+            stderr=json.dumps(
+                {
+                    "ok": False,
+                    "error": {
+                        "type": "network",
+                        "subtype": "timeout",
+                        "message": "API call failed: server time out error",
+                    },
+                }
+            ),
+        )
+        success = CompletedProcess(
+            args=[],
+            returncode=0,
+            stdout=json.dumps(
+                {
+                    "ok": True,
+                    "data": {
+                        "document": {
+                            "document_id": "doc_token_1",
+                            "revision_id": 3,
+                            "content": self.full_document(),
+                        }
+                    },
+                }
+            ),
+            stderr="",
+        )
+        with (
+            mock.patch.object(doc_sync, "resolve_lark_cli_binary", return_value=Path("lark-cli")),
+            mock.patch.object(
+                doc_sync.lark_cli_runtime,
+                "run_lark_cli_command",
+                side_effect=[timeout, success],
+            ) as run_fetch,
+            mock.patch.object(doc_sync.time, "sleep") as sleep,
+            mock.patch.object(doc_sync.time, "monotonic", side_effect=[0.0, 0.0, 2.0, 2.0]),
+        ):
+            doc_sync._last_fetch_started_at = None
+            result = doc_sync.run_docs_fetch(
+                "default", "https://example.feishu.cn/docx/doc_token_1", scope="full"
+            )
+        self.assertEqual(result.document_id, "doc_token_1")
+        self.assertEqual(run_fetch.call_count, 2)
+        self.assertIn(mock.call(2), sleep.call_args_list)
+
     def test_extract_only_readable_transcript_section(self):
         extracted = doc_sync.extract_readable_transcript_markdown(
             self.full_document("### 第一节\n\n第一段。\n\n### 第二节\n\n第二段。")
