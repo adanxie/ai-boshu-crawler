@@ -3,10 +3,7 @@ from __future__ import annotations
 import argparse
 import hashlib
 import json
-import os
-import shutil
 import sqlite3
-import subprocess
 import sys
 from dataclasses import dataclass
 from datetime import datetime, timedelta
@@ -14,6 +11,7 @@ from pathlib import Path
 from typing import Any, Callable
 
 from durable_progress import emit_durable
+import lark_cli_runtime
 
 ROOT = Path(__file__).resolve().parent
 CONFIG_PATH = ROOT / "feishu-base-config.json"
@@ -277,36 +275,11 @@ def load_config(path: Path) -> dict[str, Any]:
 
 
 def command_env() -> dict[str, str]:
-    env = os.environ.copy()
-    env.pop("HERMES_HOME", None)
-    env.pop("HERMES_GIT_BASH_PATH", None)
-    env["LARK_CLI_NO_PROXY"] = "1"
-    env["LARKSUITE_CLI_NO_UPDATE_NOTIFIER"] = "1"
-    env["LARKSUITE_CLI_NO_SKILLS_NOTIFIER"] = "1"
-    env["PYTHONUTF8"] = "1"
-    env["PYTHONIOENCODING"] = "utf-8"
-    return env
+    return lark_cli_runtime.command_env()
 
 
 def resolve_lark_cli_binary() -> Path:
-    configured = os.environ.get("LARK_CLI_BINARY")
-    candidates: list[Path] = []
-    if configured:
-        candidates.append(Path(configured))
-    for name in ("lark-cli.exe", "lark-cli.cmd", "lark-cli.ps1", "lark-cli"):
-        found = shutil.which(name)
-        if not found:
-            continue
-        path = Path(found)
-        if path.suffix.lower() == ".exe":
-            candidates.append(path)
-        candidates.append(path.parent / "node_modules" / "@larksuite" / "cli" / "bin" / "lark-cli.exe")
-    for candidate in candidates:
-        if candidate.is_file():
-            return candidate.resolve()
-    raise RuntimeError(
-        "Cannot locate the native lark-cli executable. Set LARK_CLI_BINARY to lark-cli.exe."
-    )
+    return lark_cli_runtime.resolve_lark_cli_binary(command_env())
 
 
 def run_lark(config: dict[str, Any], base_args: list[str], *, timeout: int = 120) -> dict[str, Any]:
@@ -320,16 +293,12 @@ def run_lark(config: dict[str, Any], base_args: list[str], *, timeout: int = 120
         "--format",
         "json",
     ]
-    result = subprocess.run(
+    result = lark_cli_runtime.run_lark_cli_command(
         args,
         cwd=ROOT,
         env=command_env(),
-        text=True,
-        encoding="utf-8",
-        errors="replace",
-        stdout=subprocess.PIPE,
-        stderr=subprocess.PIPE,
         timeout=timeout,
+        check=False,
     )
     if result.returncode != 0:
         # Never persist argv here: it contains the configured Base token.

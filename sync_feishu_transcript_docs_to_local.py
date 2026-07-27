@@ -7,7 +7,6 @@ import json
 import os
 import re
 import sqlite3
-import subprocess
 import time
 from dataclasses import asdict, dataclass
 from datetime import datetime
@@ -16,6 +15,7 @@ from typing import Any, Callable
 from urllib.parse import urlparse
 
 from durable_progress import emit_durable
+import lark_cli_runtime
 from sync_feishu_base_to_local import (
     CONFIG_PATH,
     DEFAULT_DB_PATH,
@@ -181,16 +181,12 @@ def run_docs_fetch(
     payload: dict[str, Any] = {}
     for attempt in range(len(FETCH_RETRY_DELAYS_SECONDS) + 1):
         pace_fetch_request()
-        result = subprocess.run(
+        result = lark_cli_runtime.run_lark_cli_command(
             args,
             cwd=ROOT,
             env=command_env(),
-            text=True,
-            encoding="utf-8",
-            errors="replace",
-            stdout=subprocess.PIPE,
-            stderr=subprocess.PIPE,
             timeout=timeout,
+            check=False,
         )
         if result.returncode == 0:
             try:

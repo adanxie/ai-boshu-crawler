@@ -14,6 +14,7 @@ from datetime import datetime, timedelta
 from pathlib import Path
 
 import cross_platform_model as cross_model
+import lark_cli_runtime
 import platform_schema as ps
 
 
@@ -59,18 +60,14 @@ def safe_json_from_stdout(stdout):
 
 
 def command_env():
-    env = os.environ.copy()
-    env.pop("HERMES_HOME", None)
-    env.pop("HERMES_GIT_BASH_PATH", None)
-    env["LARK_CLI_NO_PROXY"] = "1"
-    env["PYTHONUTF8"] = "1"
-    env["PYTHONIOENCODING"] = "utf-8"
-    return env
+    return lark_cli_runtime.command_env()
 
 
 def normalize_command(args):
     if not args:
         return args
+    if lark_cli_runtime.is_lark_cli_command(args):
+        return lark_cli_runtime.normalize_lark_cli_command(args, env=command_env())
     executable = shutil.which(args[0]) or args[0]
     suffix = Path(executable).suffix.lower()
     if suffix in {".cmd", ".bat"}:
@@ -79,6 +76,14 @@ def normalize_command(args):
 
 
 def run_command(args, *, timeout=None, check=True):
+    if lark_cli_runtime.is_lark_cli_command(args):
+        return lark_cli_runtime.run_lark_cli_command(
+            args,
+            cwd=ROOT,
+            env=command_env(),
+            timeout=timeout,
+            check=check,
+        )
     result = subprocess.run(
         normalize_command(args),
         cwd=ROOT,
@@ -1281,12 +1286,26 @@ def precheck(config):
         if result.returncode != 0:
             raise RuntimeError(f"{exe} is not available")
     auth = run_command(
-        ["lark-cli", "--profile", config["profile"], "auth", "status", "--verify"],
+        ["lark-cli", "--profile", config["profile"], "auth", "status", "--json", "--verify"],
         timeout=30,
         check=True,
     )
-    if '"user"' not in auth.stdout or '"status": "ready"' not in auth.stdout:
-        raise RuntimeError("lark-cli user identity is not ready")
+    payload = safe_json_from_stdout(auth.stdout)
+    user = (payload.get("identities") or {}).get("user") or {}
+    if (
+        payload.get("identity") != "user"
+        or payload.get("verified") is not True
+        or user.get("status") != "ready"
+        or user.get("available") is not True
+        or user.get("verified") is not True
+        or user.get("tokenStatus") not in {"valid", "ready"}
+    ):
+        raise RuntimeError(
+            "lark-cli user identity is not ready "
+            f"(identity={payload.get('identity')!r}, verified={payload.get('verified')!r}, "
+            f"status={user.get('status')!r}, available={user.get('available')!r}, "
+            f"user_verified={user.get('verified')!r}, token_status={user.get('tokenStatus')!r})"
+        )
 
 
 def main():

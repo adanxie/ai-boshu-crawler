@@ -17,6 +17,7 @@
 - 飞书本地镜像同步必须先完成全部远程读取，再在单个 SQLite 事务中更新五张本地表和游标；任一表读取或本地事务失败都必须返回非零状态并写失败 manifest，不得推进部分游标。
 - 飞书本地每日同步的唯一程序入口是 `python .\run_feishu_local_sync.py`：只依次执行 Base 增量同步和纯净口播稿同步，任一阶段失败立即停止并写 `*-feishu-local-pipeline.json`。Codex 自动化只允许调用该固定程序，并必须给命令至少 10 分钟执行时间；不得把 HTML 看板、内容分析或其他下载流程塞进同步任务。同步进度必须先写入 `downloads/logs/` 的持久日志，终端输出通道关闭不得被误报成数据同步失败。
 - 发布飞书口播稿时，创建或覆盖文档后必须读回并通过与本地镜像相同的 `口播稿（可读版）` 章节校验；新建文档只有读回验收成功后才允许把 URL 写入 Base。标题占位、空正文或缺失唯一可读版章节必须使发布 manifest 失败，不得标记为成功。
+- 项目内所有 `lark-cli` 调用必须经过 `lark_cli_runtime.py`，固定解析原生 `lark-cli.exe`，并只对 `token_missing`、`missing client_secret`、keychain/DPAPI 等本地凭证读取错误启动新进程做有界重试。权限、API、参数和写入错误必须立即失败；不得因一次本地读取假阴性自动重新授权。运行审计写入 `downloads/logs/lark-cli-runtime-YYYY-MM-DD.jsonl`，只能记录执行文件、profile、操作名、进程身份、次数、耗时、退出码和错误分类，不得记录 argv、Base token、secret 或响应正文。
 - 本地 SQLite 的查询契约以 `FEISHU_LOCAL_DATABASE.md` 为准。AI/分析任务优先查询 `*_readable` 只读视图；只有当视图未暴露某个新字段时，才直接读原始表的 `fields_json`。视图是派生层，不得向视图写入数据。
 - 内容分析层以 `CREATOR_ANALYSIS.md` 为唯一契约，使用一个视频级内容画像库和每日、三日、每周三个独立窗口；三个窗口必须读取范围内全部纯净口播稿，不得用 `内容摘要` 或 `关键要点` 代替正文。
 - 内容分析的 Codex 自动化只允许调用对应的项目内 skill：`creator-daily-analysis`、`creator-three-day-analysis`、`creator-weekly-analysis`。分析前必须由 `prepare_creator_analysis.py` 验证当天最新同步、口播稿文件和 SHA；失败时直接停止，不得静默漏样本或使用旧同步兜底。

@@ -123,7 +123,11 @@ class FeishuTranscriptMirrorTests(unittest.TestCase):
         )
         with (
             mock.patch.object(doc_sync, "resolve_lark_cli_binary", return_value=Path("lark-cli")),
-            mock.patch.object(doc_sync.subprocess, "run", side_effect=[rate_limit, success]),
+            mock.patch.object(
+                doc_sync.lark_cli_runtime,
+                "run_lark_cli_command",
+                side_effect=[rate_limit, success],
+            ),
             mock.patch.object(doc_sync.time, "sleep") as sleep,
             mock.patch.object(doc_sync.time, "monotonic", side_effect=[0.0, 0.0, 2.0, 2.0]),
         ):
