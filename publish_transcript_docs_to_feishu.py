@@ -374,7 +374,7 @@ def doc_title(row, creators_by_record_id):
         parts.append(title)
     elif video_id:
         parts.append(video_id)
-    return " - ".join(parts)[:120]
+    return " - ".join(parts)[:120].rstrip()
 
 
 def build_doc_xml(
