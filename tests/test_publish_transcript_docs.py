@@ -48,6 +48,34 @@ class PublishTranscriptDocsTests(unittest.TestCase):
             ),
         )
 
+    def test_parent_destination_uses_local_config(self):
+        args = self.args()
+
+        publisher.apply_parent_destination(
+            args,
+            {"transcript_docs": {"parent_token": "configured-parent"}},
+        )
+
+        self.assertEqual(args.parent_token, "configured-parent")
+        self.assertIsNone(args.parent_position)
+
+    def test_explicit_parent_destination_wins_over_config(self):
+        args = self.args(parent_position="my_library")
+
+        publisher.apply_parent_destination(
+            args,
+            {"transcript_docs": {"parent_token": "configured-parent"}},
+        )
+
+        self.assertIsNone(args.parent_token)
+        self.assertEqual(args.parent_position, "my_library")
+
+    def test_parent_destination_rejects_invalid_config(self):
+        args = self.args()
+
+        with self.assertRaisesRegex(RuntimeError, "transcript_docs must be an object"):
+            publisher.apply_parent_destination(args, {"transcript_docs": "invalid"})
+
     def test_create_verifies_before_writing_base_url(self):
         events = []
         patches = self.process_patches()

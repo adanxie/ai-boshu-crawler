@@ -3,6 +3,9 @@
   "base_token": "YOUR_BASE_TOKEN",
   "base_url": "https://example.feishu.cn/base/...",
   "profile": "default",
+  "transcript_docs": {
+    "parent_token": "YOUR_FEISHU_FOLDER_OR_WIKI_PARENT_TOKEN"
+  },
   "tables": {
     "default": {
       "name": "Example Table",

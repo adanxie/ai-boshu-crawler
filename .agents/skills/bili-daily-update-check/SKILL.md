@@ -95,7 +95,7 @@ Then use the project-local `video-transcript-doc-writer` skill for the same newl
 python .\publish_transcript_docs_to_feishu.py --record-id <record_id> --update-existing --curation-file <curation-json> --manifest-output <manifest-json>
 ```
 
-If a record already has a `视频口播稿` URL, update that document in place. If it does not, create a new document; `publish_transcript_docs_to_feishu.py` defaults to the wiki parent token `SvqkwYpPxinVVgk5LPtcRqxnnke`.
+If a record already has a `视频口播稿` URL, update that document in place. If it does not, create a new document. Configure the destination in the ignored local `feishu-base-config.json` under `transcript_docs.parent_token`, or pass `--parent-token` explicitly; never commit a tenant-specific token as a source default.
 
 Finally, collect comment insight for the same latest-download manifest through `sync_bilibili_comments_to_feishu.py`, which invokes the project-local `bilibili-comments` skill script. The outer daily workflow may already have run the standard browser preflight at the start of the Bilibili platform section; do not add another ad hoc CDP probe immediately around comment sync. Let the comment skill handle CDP proxy/raw websocket fallback and report its own connection failures. If comment sync fails, classify the run as partial failure and continue reporting all completed download/postprocess/content/doc steps.
 

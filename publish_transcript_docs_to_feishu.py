@@ -24,7 +24,6 @@ if hasattr(sys.stderr, "reconfigure"):
 ROOT = Path(__file__).resolve().parent
 MANIFEST_ROOT = ROOT / "downloads" / "manifests"
 TRANSCRIPT_FIELD = "视频口播稿"
-DEFAULT_PARENT_TOKEN = "SvqkwYpPxinVVgk5LPtcRqxnnke"
 DOC_VERIFY_ATTEMPTS = 4
 DOC_VERIFY_DELAY_SECONDS = 2.0
 
@@ -52,6 +51,16 @@ VIDEO_FIELDS = [
 ]
 
 CREATOR_FIELDS = ["博主名称"]
+
+
+def apply_parent_destination(args, config):
+    if args.parent_token or args.parent_position:
+        return
+    transcript_docs = config.get("transcript_docs") or {}
+    if not isinstance(transcript_docs, dict):
+        raise RuntimeError("feishu-base-config.json transcript_docs must be an object")
+    args.parent_token = transcript_docs.get("parent_token")
+    args.parent_position = transcript_docs.get("parent_position")
 
 
 def now_str():
@@ -831,10 +840,9 @@ def parse_args():
 
 def main():
     args = parse_args()
-    if not args.parent_token and not args.parent_position:
-        args.parent_token = DEFAULT_PARENT_TOKEN
     started_at = now_str()
     config = bili.load_config()
+    apply_parent_destination(args, config)
     manifest_path = Path(args.manifest_output) if args.manifest_output else MANIFEST_ROOT / f"{ts_slug()}-transcript-docs.json"
     manifest = {
         "started_at": started_at,

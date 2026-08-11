@@ -1,0 +1,4 @@
+[submodule ".agents/skills/web-access"]
+	path = .agents/skills/web-access
+	url = https://github.com/eze-is/web-access.git
+	ignore = all

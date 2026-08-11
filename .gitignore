@@ -17,6 +17,7 @@ lark-auth-qrcode.png
 .codex/
 .tmp/
 .tmp-lark/
+.tmp-auth/
 *.log
 *.err.log
 
@@ -25,8 +26,7 @@ downloads/
 bilibili-download-test/
 
 # Generated private analysis artifacts (contain creator data and local paths)
-outputs/creator-insight-dashboard.html
-outputs/creator-analysis/
+outputs/
 
 # OS/editor noise
 .DS_Store
